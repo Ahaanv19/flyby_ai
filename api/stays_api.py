@@ -1,5 +1,17 @@
 """
-Flyby AI — hotel endpoints (``/api/stays``), backed by Duffel Stays.
+Flyby AI — hotel endpoints (``/api/stays``).
+
+Hotels come from RouteStack when it is configured (ROUTESTACK_API_KEY/SECRET),
+and from Duffel Stays otherwise. Flights are always Duffel. Ids say which
+supplier they belong to (RouteStack's start ``rs1.`` / ``rsr1.``), so a hotel
+found on one is never sent to the other.
+
+RouteStack takes payment on its own hosted checkout, so for its hotels there is
+no ``/book``: ``/checkout`` returns the checkout link and ``/checkout/status``
+reports whether RouteStack has confirmed the booking.
+
+    POST /api/stays/checkout          RouteStack checkout link (reserves nothing)
+    POST /api/stays/checkout/status   has RouteStack confirmed it yet?
 
     POST /api/stays/search   real hotels near a destination (read-only)
     POST /api/stays/rates    rooms and rates for one hotel (read-only)
@@ -18,6 +30,7 @@ from flask import Blueprint, g, jsonify, request
 from api.jwt_authorize import token_required
 from api.duffel import BookingError
 from api.duffel_stays import create_booking, create_quote, fetch_rates, search
+from api import routestack
 from api import notify
 from model.security import AuditLog
 
@@ -34,6 +47,18 @@ def _client_ip():
 def search_hotels():
     """Real hotels for a destination and dates. Read-only — never charges."""
     data = request.get_json(silent=True) or {}
+    if routestack.is_configured():
+        hotels, reason = routestack.search(
+            iata_code=(data.get("destinationCode") or "").strip().upper(),
+            city=(data.get("destinationCity") or "").strip(),
+            check_in=(data.get("checkIn") or "").strip(),
+            check_out=(data.get("checkOut") or "").strip(),
+            guests=data.get("guests") or 1,
+            rooms=data.get("rooms") or 1,
+        )
+        if hotels is None:
+            return jsonify({"hotels": [], "source": "unavailable", "reason": reason}), 200
+        return jsonify({"hotels": hotels, "source": "routestack"}), 200
     hotels, reason = search(
         iata_code=(data.get("destinationCode") or "").strip().upper(),
         city=(data.get("destinationCity") or "").strip(),
@@ -52,7 +77,11 @@ def search_hotels():
 def rates():
     """Rooms and bookable rates for one hotel from a search."""
     data = request.get_json(silent=True) or {}
-    detail, reason = fetch_rates((data.get("searchResultId") or "").strip())
+    search_result_id = (data.get("searchResultId") or "").strip()
+    if routestack.is_hotel_id(search_result_id):
+        detail, reason = routestack.fetch_rates(search_result_id)
+    else:
+        detail, reason = fetch_rates(search_result_id)
     if detail is None:
         return jsonify({"hotel": None, "rates": [], "error": reason}), 200
     return jsonify(detail), 200
@@ -63,7 +92,11 @@ def rates():
 def quote():
     """Lock a rate and return its final, all-in price. Nothing is charged."""
     data = request.get_json(silent=True) or {}
-    result, reason = create_quote((data.get("rateId") or "").strip())
+    rate_id = (data.get("rateId") or "").strip()
+    if routestack.is_rate_id(rate_id):
+        result, reason = routestack.create_quote(rate_id)
+    else:
+        result, reason = create_quote(rate_id)
     if result is None:
         return jsonify({"quote": None, "error": reason}), 200
     return jsonify({"quote": result}), 200
@@ -80,6 +113,10 @@ def book():
     """
     data = request.get_json(silent=True) or {}
     quote_id = (data.get("quoteId") or "").strip()
+    if routestack.is_rate_id(quote_id):
+        # Paid on RouteStack's own checkout, never through this endpoint.
+        return jsonify({"error": "This hotel is paid on RouteStack's secure checkout.",
+                        "code": "use_checkout"}), 400
     confirmed = bool(data.get("confirm") or data.get("confirmed"))
     three_ds = (data.get("threeDSecureSessionId") or "").strip() or None
 
@@ -106,3 +143,44 @@ def book():
     )
     notify.hotel_reserved(g.current_user, booking)
     return jsonify({"booking": booking}), 201
+
+
+@stays_api.route('/checkout', methods=['POST'])
+@token_required()
+def checkout():
+    """
+    RouteStack's hosted checkout link for a rate. Re-checks the price first.
+
+    Nothing is reserved or charged here — the traveler enters guest details and
+    pays on RouteStack's page.
+    """
+    data = request.get_json(silent=True) or {}
+    rate_id = (data.get("rateId") or "").strip()
+    if not routestack.is_rate_id(rate_id):
+        return jsonify({"checkout": None, "error": "missing_rate"}), 400
+    trip_id = (data.get("tripId") or "").strip()[:80]
+    result, reason = routestack.start_checkout(
+        rate_id, user_id=g.user_id,
+        metadata={"app": "flyby", **({"tripId": trip_id} if trip_id else {})},
+    )
+    AuditLog.record(g.user_id, "hotel_checkout_started", result is not None,
+                    ip_address=_client_ip(), reason=reason)
+    if result is None:
+        return jsonify({"checkout": None, "error": reason}), 200
+    return jsonify({"checkout": result}), 200
+
+
+@stays_api.route('/checkout/status', methods=['POST'])
+@token_required()
+def checkout_status():
+    """Whether RouteStack has confirmed the booking for this rate yet."""
+    data = request.get_json(silent=True) or {}
+    rate_id = (data.get("rateId") or "").strip()
+    if not routestack.is_rate_id(rate_id):
+        return jsonify({"booking": None, "error": "missing_rate"}), 400
+    booking, reason = routestack.find_booking(rate_id, (data.get("guestFamilyName") or "").strip())
+    if booking:
+        AuditLog.record(g.user_id, "hotel_booked", True, ip_address=_client_ip(),
+                        booking_id=booking.get("id"), booking_reference=booking.get("reference"))
+        return jsonify({"booking": booking}), 200
+    return jsonify({"booking": None, "pending": reason is None, "error": reason}), 200

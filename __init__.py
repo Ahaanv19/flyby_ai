@@ -313,6 +313,14 @@ app.config['DUFFEL_BOOKING_ENABLED'] = (
     os.environ.get('DUFFEL_BOOKING_ENABLED', '').lower() in ('1', 'true', 'yes')
 )
 
+# RouteStack — hotels. Flights stay on Duffel; when these are set, hotel search,
+# rates and checkout go through RouteStack instead of Duffel Stays (see
+# api/routestack.py). RouteStack takes payment on its own hosted checkout, so
+# Flyby never handles the card. Unset = hotels use Duffel Stays as before.
+app.config['ROUTESTACK_ENDPOINT'] = (os.environ.get('ROUTESTACK_ENDPOINT') or 'https://mcp.routestack.ai').rstrip('/')
+app.config['ROUTESTACK_API_KEY'] = os.environ.get('ROUTESTACK_API_KEY') or None
+app.config['ROUTESTACK_API_SECRET'] = os.environ.get('ROUTESTACK_API_SECRET') or None
+
 # Security hardening: rate limiting, security/CSP headers, audit logging,
 # secure cookies (prod), and weak-secret checks. Safe-by-default — see
 # utils/security.py. Wired last so it can read the config set above.
