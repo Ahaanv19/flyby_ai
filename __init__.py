@@ -313,13 +313,18 @@ app.config['DUFFEL_BOOKING_ENABLED'] = (
     os.environ.get('DUFFEL_BOOKING_ENABLED', '').lower() in ('1', 'true', 'yes')
 )
 
-# RouteStack — hotels. Flights stay on Duffel; when these are set, hotel search,
-# rates and checkout go through RouteStack instead of Duffel Stays (see
-# api/routestack.py). RouteStack takes payment on its own hosted checkout, so
-# Flyby never handles the card. Unset = hotels use Duffel Stays as before.
+# RouteStack — hotels, and the airlines Duffel can't sell. When these are set,
+# hotel search, rates and checkout go through RouteStack instead of Duffel Stays
+# (api/routestack.py), and United/Emirates fares come from RouteStack next to
+# Duffel's (api/routestack_flights.py). RouteStack takes payment on its own
+# hosted checkout, so Flyby never handles the card. Unset = everything is Duffel.
 app.config['ROUTESTACK_ENDPOINT'] = (os.environ.get('ROUTESTACK_ENDPOINT') or 'https://mcp.routestack.ai').rstrip('/')
 app.config['ROUTESTACK_API_KEY'] = os.environ.get('ROUTESTACK_API_KEY') or None
 app.config['ROUTESTACK_API_SECRET'] = os.environ.get('ROUTESTACK_API_SECRET') or None
+# Airlines Duffel can't sell that are booked through RouteStack instead (IATA
+# codes, comma-separated). Unset = United and Emirates; set it empty to keep
+# every flight on Duffel. See api/routestack_flights.py.
+app.config['ROUTESTACK_FLIGHT_AIRLINES'] = os.environ.get('ROUTESTACK_FLIGHT_AIRLINES')
 
 # Security hardening: rate limiting, security/CSP headers, audit logging,
 # secure cookies (prod), and weak-secret checks. Safe-by-default — see

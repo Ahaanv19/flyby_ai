@@ -243,6 +243,24 @@ def expense_submitted(approver, member, company, expense, note=None):
 
 @_guard
 def expense_decided(member, expense, decision, reviewer_name, note=None):
-    """The traveler hears that their expense was approved or sent back. Always sent."""
+    """The traveler hears that their expense was approved or sent back. Follows "Expense approvals"."""
+    if not _setting(member, "_notify_expense_approvals"):
+        return False
     return _send(member, f"expense_{decision}", templates.expense_decided(
         member.name, expense, decision, reviewer_name, note, _app_url()))
+
+
+@_guard
+def flight_changed(user, trip, change):
+    """The airline changed a flight Flyby booked. Follows "Flight disruptions"."""
+    if not _setting(user, "_notify_flight_disruptions"):
+        return False
+    return _send(user, "flight_changed", templates.flight_changed(user.name, trip or {}, change or {}, _app_url()))
+
+
+@_guard
+def weekly_summary(user, summary):
+    """The week ahead: trips and expenses. Follows "Weekly summary" (off unless turned on)."""
+    if not _setting(user, "_notify_weekly_summary", default=False):
+        return False
+    return _send(user, "weekly_summary", templates.weekly_summary(user.name, summary or {}, _app_url()))

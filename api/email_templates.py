@@ -433,3 +433,85 @@ def expense_decided(member_name, expense, decision, reviewer_name, note=None, ap
     blocks = _paragraph(intro) + _rows(rows) + (
         _button("Open expenses", f"{app_url}/expenses") if app_url else "")
     return subject, "\n".join(text_lines), _page(heading, blocks)
+
+
+# ---------------------------------------------------------------------------
+# Flight changes and the weekly summary
+# ---------------------------------------------------------------------------
+
+def _segment_line(segment):
+    """One flight of an airline's new schedule: "UA 1234 SFO → EWR · Tue, Dec 8 · 7:40 AM"."""
+    carrier = (segment.get("marketing_carrier") or {}).get("iata_code") or ""
+    number = segment.get("marketing_carrier_flight_number") or ""
+    origin = (segment.get("origin") or {}).get("iata_code") or ""
+    destination = (segment.get("destination") or {}).get("iata_code") or ""
+    flight = f"{carrier} {number}".strip()
+    route = f"{origin} → {destination}" if origin and destination else ""
+    return " · ".join(part for part in (flight, route, _moment(segment.get("departing_at"))) if part)
+
+
+def flight_changed(name, trip, change, app_url=None):
+    """The airline changed (or cancelled) a flight Flyby booked."""
+    flight = trip.get("flight") or {}
+    destination = trip.get("destination") or "your trip"
+    reference = flight.get("bookingReference") or ""
+    added = [seg for piece in change.get("added") or [] for seg in (piece.get("segments") or [])]
+    removed = [seg for piece in change.get("removed") or [] for seg in (piece.get("segments") or [])]
+    cancelled = bool(removed) and not added
+    subject = (f"Flight {'cancelled' if cancelled else 'changed'} by the airline: {destination}"
+               + (f" · {reference}" if reference else ""))
+    intro = (f"Hi {_first_name(name)}, {flight.get('airline') or 'the airline'} "
+             f"{'cancelled' if cancelled else 'changed'} your flight for the trip to {destination}.")
+    text_lines = [intro, ""]
+    blocks = _paragraph(intro)
+    if removed:
+        text_lines += ["Was:", *[f"  {_segment_line(s)}" for s in removed], ""]
+        blocks += _rows([("Was", _segment_line(s)) for s in removed])
+    if added:
+        text_lines += ["Now:", *[f"  {_segment_line(s)}" for s in added], ""]
+        blocks += _rows([("Now", _segment_line(s)) for s in added])
+    advice = (f"If the new times don't work, contact the airline with confirmation {reference} "
+              f"about another flight or a refund." if reference else
+              "If the new times don't work, contact the airline about another flight or a refund.")
+    text_lines.append(advice)
+    blocks += _paragraph(advice, muted=True)
+    if app_url:
+        text_lines += ["", f"View your trips: {app_url}/trips"]
+        blocks += _button("View your trips", f"{app_url}/trips")
+    return subject, "\n".join(text_lines), _page(
+        "Flight cancelled" if cancelled else "Your flight changed", blocks,
+        footer="Flight change alerts can be turned off in Settings → Travel Preferences → Notifications.")
+
+
+def weekly_summary(name, summary, app_url=None):
+    """The week ahead: upcoming trips, anything left to finish, and expenses."""
+    trips = summary.get("trips") or []
+    unfinished = summary.get("unfinished") or []
+    expenses = summary.get("expenses") or {}
+    subject = (f"Your week in {BRAND}: {len(trips)} upcoming trip{'s' if len(trips) != 1 else ''}"
+               if trips else f"Your week in {BRAND}")
+    intro = f"Hi {_first_name(name)}, here's your travel for the next two weeks and your expenses from the last one."
+    text_lines = [intro, ""]
+    blocks = _paragraph(intro)
+    if trips:
+        rows = [(trip["dates"], trip["line"]) for trip in trips]
+        text_lines += ["Upcoming trips:", *[f"  {d}: {l}" for d, l in rows], ""]
+        blocks += _rows(rows)
+    else:
+        text_lines += ["No trips in the next two weeks.", ""]
+        blocks += _paragraph("No trips in the next two weeks.", muted=True)
+    if unfinished:
+        text_lines += ["Still to do:", *[f"  {line}" for line in unfinished], ""]
+        blocks += _paragraph("Still to do:") + _rows([("", line) for line in unfinished]).replace(
+            "width:38%;", "width:0;")
+    if expenses.get("count"):
+        facts = [("Expenses added", f"{expenses['count']} · {_money(expenses.get('total'), 'USD')}"),
+                 ("Not yet submitted", str(expenses.get("draft") or 0))]
+        text_lines += [f"{k}: {v}" for k, v in facts]
+        blocks += _rows(facts)
+    if app_url:
+        text_lines += ["", f"Open {BRAND}: {app_url}/trips"]
+        blocks += _button("Open your trips", f"{app_url}/trips")
+    return subject, "\n".join(text_lines), _page(
+        "Your week ahead", blocks,
+        footer="The weekly summary can be turned off in Settings → Travel Preferences → Notifications.")

@@ -299,29 +299,13 @@ def preferences():
         if not isinstance(data, dict):
             return _fail("Expected a preferences object.")
 
-        # Preferred airlines and hotel brands are deliberately not written here.
-        # Settings edits them through /travel_preferences; this endpoint is the
-        # learning hook's, which saves its whole document on every booking — so
-        # if its first load ever failed, it would write its built-in defaults
-        # straight over the traveler's real choices. They're still returned
-        # below; they just have a single writer.
-        mapping = {
-            "preferredSeatType": "_preferred_seat",
-            "preferredClass": "_preferred_class",
-            "avoidsLayovers": "_avoid_layovers",
-            "dietaryRestrictions": "_dietary_restrictions",
-        }
-        for key, attr in mapping.items():
-            if key in data:
-                setattr(prefs, attr, data[key])
-
-        if "budgetPerDay" in data:
-            try:
-                prefs._budget_threshold_per_day = float(data["budgetPerDay"] or 0)
-            except (TypeError, ValueError):
-                pass
-        if "costSensitive" in data:
-            prefs._cost_sensitivity = "cost_sensitive" if data["costSensitive"] else "balanced"
+        # Only what the app learns is written here. Every explicit choice (seat,
+        # meal, layovers, cost sensitivity, airlines, hotel brands) has a single
+        # writer: Settings, through /travel_preferences. This endpoint is the
+        # learning hook's, which saves its whole document after every booking,
+        # so writing those fields here put its built-in defaults straight over
+        # what the traveler chose ("high" cost sensitivity became "balanced").
+        # They're still returned below.
         if "learning" in data and isinstance(data["learning"], dict):
             prefs._learning_data = data["learning"]
 

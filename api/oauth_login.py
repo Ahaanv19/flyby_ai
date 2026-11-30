@@ -420,6 +420,18 @@ def _resolve_user(provider_name, person, link_user_uuid):
             UserIdentity.link(user.uuid, provider_name, person["subject"], person.get("email"))
         return user, "linked"
 
+    # An @flybyai.net Google account an admin linked to a Flyby account in the
+    # console signs in to that account (see api/sso_portal.py), whatever its email.
+    if provider_name == "google" and person.get("email_trusted") and person.get("email"):
+        from api.sso_portal import linked_user
+        linked = linked_user(person["email"])
+        if linked is not None:
+            if existing_identity is None:
+                UserIdentity.link(linked.uuid, provider_name, person["subject"], person["email"])
+            elif existing_identity._user_id == linked.uuid:
+                existing_identity.touch()
+            return linked, "login"
+
     # Signed in this way before.
     if existing_identity:
         user = User.by_uuid(existing_identity._user_id)

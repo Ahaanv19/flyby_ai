@@ -27,6 +27,7 @@ Nothing here invents or alters a flight: every number in the output comes from
 the offer it describes. ``rank_offers`` only orders and annotates.
 """
 
+import re
 from datetime import datetime, timedelta
 
 # How much an hour of the traveler's time is worth against the fare, in USD.
@@ -58,6 +59,13 @@ REFUNDABLE_BONUS = 20.0
 NO_CARRY_ON_COST = 45.0
 PREFERRED_AIRLINE_BONUS = 60.0
 LOYALTY_BONUS = 35.0
+# Elite status they hold with the airline: upgrades, free seats, lounges.
+ELITE_BONUS = 55.0
+# A Basic Economy fare when they care where they sit: an aisle or window is
+# only theirs if they pay to choose it, or it's assigned at check-in.
+SEAT_CHOICE_COST = 25.0
+# Their own note says to stay off Basic Economy.
+AVOIDED_BASIC_COST = 150.0
 REQUESTED_AIRLINE_BONUS = 400.0
 
 # Cost-sensitive travelers put up with more to save money; premium travelers
@@ -111,7 +119,24 @@ def _names(value):
     return [str(v).strip() for v in value if str(v or "").strip()][:12]
 
 
-def build_context(raw=None, *, preferences=None, loyalty=None, policy=None):
+def _note_flags(notes):
+    """
+    What a traveler's own notes say plainly enough to rank on.
+
+    "No red-eyes", "avoid basic economy", "nonstop only". Anything else is left
+    to the trip advisor, which reads the notes in full.
+    """
+    text = " ".join(notes).lower()
+    no = r"(no|avoid|avoids|avoiding|hate|never|not|don't|dont|without)"
+    return {
+        "avoidRedEye": bool(re.search(no + r"[^.;,]{0,20}red[- ]?eyes?", text)),
+        "avoidBasic": bool(re.search(no + r"[^.;,]{0,20}basic( economy)?", text)),
+        "avoidLayovers": bool(re.search(r"(nonstop|non-stop|direct)( flights?)? only|"
+                                        + no + r"[^.;,]{0,20}(layovers?|connections?|stops)", text)),
+    }
+
+
+def build_context(raw=None, *, preferences=None, loyalty=None, policy=None, elite=None):
     """
     One clean set of ranking inputs from the request, the traveler's saved
     preferences and their company's policy.
@@ -143,14 +168,27 @@ def build_context(raw=None, *, preferences=None, loyalty=None, policy=None):
     if max_stops is None and raw.get("preferNonstop") is True:
         max_stops = 0
 
+    notes = [str(n).strip()[:120] for n in (preferences.get("custom_preferences") or [])
+             if isinstance(n, str) and n.strip()][:8]
+    flags = _note_flags(notes)
     avoid_red_eye = raw.get("avoidRedEye")
+    if avoid_red_eye is None and flags["avoidRedEye"]:
+        avoid_red_eye = True
     preferred = _names(preferences.get("preferred_airlines")) or _names(raw.get("preferredAirlines"))
+    seat = str(preferences.get("preferred_seat") or "").strip().lower()
 
     return {
         "costSensitivity": sensitivity,
-        "avoidLayovers": bool(preferences.get("avoid_layovers") or raw.get("avoidLayovers")),
+        "avoidLayovers": bool(preferences.get("avoid_layovers") or raw.get("avoidLayovers")
+                              or flags["avoidLayovers"]),
         "preferredAirlines": preferred,
         "loyaltyAirlines": _names(loyalty),
+        # Programs they hold status in, as "United MileagePlus (Gold)".
+        "eliteAirlines": _names(elite),
+        "seatPreference": seat if seat in ("window", "aisle") else None,
+        "avoidBasic": flags["avoidBasic"],
+        "travelerNotes": notes,
+        "mealPreference": str(preferences.get("dietary_restrictions") or "").strip()[:40] or None,
         "requestedAirline": str(raw.get("airline") or "").strip()[:60] or None,
         "maxStops": max_stops,
         "maxBudget": _number(raw.get("maxBudget")),
@@ -437,10 +475,19 @@ def _one_per_itinerary(offers):
     return kept
 
 
-def _fare_facts(offer, currency, notes, pluses):
+def _fare_facts(offer, currency, notes, pluses, context=None):
     """Dollar value of what the fare allows; appends what that is."""
     value = 0.0
     brand = offer.get("fareBrand")
+    context = context or {}
+    if brand and "basic" in brand.lower():
+        if context.get("avoidBasic"):
+            value += AVOIDED_BASIC_COST
+            notes.append(f"{brand}, which your notes say to avoid")
+        elif context.get("seatPreference"):
+            value += SEAT_CHOICE_COST
+            notes.append(f"{brand}: choosing your {context['seatPreference']} seat ahead costs extra "
+                         "or waits until check-in")
     if offer.get("changeable") is True:
         fee = offer.get("changeFee")
         if fee == 0:
@@ -529,7 +576,7 @@ def rank_offers(offers, context=None, limit=30):
                 score += DIFFERENT_RETURN_AIRPORT_COST
                 notes.append(f"Returns to {back['destination']}, not {out['origin']}")
 
-        score += _fare_facts(offer, currency, notes, pluses)
+        score += _fare_facts(offer, currency, notes, pluses, context)
 
         requested = context["requestedAirline"] and _matches(
             offer.get("airline"), offer.get("airlineCode"), [context["requestedAirline"]])
@@ -541,7 +588,11 @@ def rank_offers(offers, context=None, limit=30):
         elif preferred:
             score -= PREFERRED_AIRLINE_BONUS
             pluses.append(f"On {offer.get('airline')}, one of your preferred airlines")
-        if loyalty:
+        elite = _matches(offer.get("airline"), offer.get("airlineCode"), context.get("eliteAirlines") or [])
+        if elite:
+            score -= LOYALTY_BONUS + ELITE_BONUS
+            pluses.append(f"Your {elite} status applies")
+        elif loyalty:
             score -= LOYALTY_BONUS
             pluses.append(f"Earns on your {loyalty} membership")
 

@@ -331,6 +331,8 @@ def normalize_offer(offer):
         # Some airlines won't issue a ticket without passport details (most
         # international routes). The booking form must collect them when set.
         "identityDocumentsRequired": bool(offer.get("passenger_identity_documents_required")),
+        # Airlines whose frequent flyer numbers this fare accepts (IATA codes).
+        "supportedLoyaltyProgrammes": [str(c).upper() for c in offer.get("supported_loyalty_programmes") or []],
         "source": "duffel",
         **_fare_terms(offer),
     }
@@ -468,6 +470,16 @@ def search_offers(origin, destination, departure_date, return_date=None,
     if everything:
         return normalized
 
+    return pick_diverse(normalized, limit)
+
+
+def pick_diverse(offers, limit=30):
+    """
+    Up to ``limit`` offers that cover the range, not only the cheapest few.
+
+    ``offers`` must be cheapest first. Used for Duffel's own results and for
+    the list that combines them with RouteStack's (``api.routestack_flights``).
+    """
     # Return a DIVERSE set, not just the absolute cheapest `limit` offers.
     # On long-haul routes there can be dozens of cheap multi-stop fares that
     # would otherwise crowd out a nonstop from a premium carrier (e.g. a
@@ -478,7 +490,7 @@ def search_offers(origin, destination, departure_date, return_date=None,
     # surface, never what gets booked.
     seen = set()
     diverse = []
-    for o in normalized:
+    for o in offers:
         # Stops in each direction: a nonstop out with a two-stop return is a
         # different trip from nonstop both ways, and both deserve a slot.
         key = (o.get("airlineCode"), o.get("stops"), o.get("returnStops"))
@@ -487,7 +499,7 @@ def search_offers(origin, destination, departure_date, return_date=None,
             diverse.append(o)
     if len(diverse) < limit:
         chosen = {id(o) for o in diverse}
-        for o in normalized:
+        for o in offers:
             if id(o) not in chosen:
                 diverse.append(o)
                 if len(diverse) >= limit:
@@ -573,7 +585,83 @@ class BookingError(Exception):
         self.status = status
 
 
-def create_order(offer_id, passengers, *, confirmed=False, three_d_secure_session_id=None):
+# Frequent flyer programs by the words in their names, and the airline (IATA)
+# each one belongs to. Flying Blue is shared by Air France and KLM.
+_PROGRAM_AIRLINES = (
+    ("mileageplus", ("UA",)), ("united", ("UA",)),
+    ("skymiles", ("DL",)), ("delta", ("DL",)),
+    ("aadvantage", ("AA",)), ("american", ("AA",)),
+    ("mileage plan", ("AS",)), ("alaska", ("AS",)),
+    ("rapid rewards", ("WN",)), ("southwest", ("WN",)),
+    ("trueblue", ("B6",)), ("jetblue", ("B6",)),
+    ("executive club", ("BA",)), ("british airways", ("BA",)),
+    ("miles & more", ("LH",)), ("miles and more", ("LH",)), ("lufthansa", ("LH",)),
+    ("flying blue", ("AF", "KL")), ("air france", ("AF", "KL")), ("klm", ("AF", "KL")),
+    ("skywards", ("EK",)), ("emirates", ("EK",)),
+    ("aeroplan", ("AC",)), ("air canada", ("AC",)),
+    ("krisflyer", ("SQ",)), ("singapore", ("SQ",)),
+    ("qantas", ("QF",)), ("privilege club", ("QR",)), ("qatar", ("QR",)),
+    ("etihad", ("EY",)), ("miles&smiles", ("TK",)), ("turkish", ("TK",)),
+    ("virgin atlantic", ("VS",)), ("flying club", ("VS",)),
+    ("hawaiian", ("HA",)), ("iberia", ("IB",)), ("aer lingus", ("EI",)),
+    ("frontier", ("F9",)), ("spirit", ("NK",)),
+)
+
+
+def loyalty_accounts_for(programs):
+    """
+    Saved airline programs with a member number, as Duffel takes them:
+    ``[{"airline_iata_code": "UA", "account_number": "..."}]``.
+    """
+    accounts, seen = [], set()
+    for program in programs or []:
+        name = str(getattr(program, "_program_name", "") or "").lower()
+        number = "".join(ch for ch in str(getattr(program, "_member_id", "") or "") if ch.isalnum())
+        if not name or not 3 <= len(number) <= 30:
+            continue
+        codes = next((codes for words, codes in _PROGRAM_AIRLINES if words in name), ())
+        for code in codes:
+            if code not in seen:
+                seen.add(code)
+                accounts.append({"airline_iata_code": code, "account_number": number})
+    return accounts
+
+
+def _attach_loyalty(offer_id, offer, passenger, accounts):
+    """
+    Put the traveler's frequent flyer number on the fare so the trip earns miles.
+
+    Only for airlines the fare accepts. It must not change what they pay: their
+    card was authenticated for the price they saw, so if adding it moves the
+    fare, it's taken off again. Any failure leaves the booking as it was.
+    """
+    supported = set(offer.get("supportedLoyaltyProgrammes") or [])
+    wanted = [a for a in accounts or [] if a.get("airline_iata_code") in supported]
+    if not wanted or not passenger.get("id") or not passenger.get("given_name") or not passenger.get("family_name"):
+        return offer, []
+
+    def update(chosen):
+        return _request_with_retries(
+            "PATCH", _url(f"/air/offers/{offer_id}/passengers/{passenger['id']}"),
+            json={"data": {"given_name": passenger["given_name"], "family_name": passenger["family_name"],
+                           "loyalty_programme_accounts": chosen}},
+            headers=_headers(), timeout=TIMEOUT,
+        )
+
+    response = update(wanted)
+    if response is None or response.status_code >= 300:
+        logger.info("Duffel didn't take the loyalty number: HTTP %s",
+                    getattr(response, "status_code", "unreachable"))
+        return offer, []
+    refreshed = get_offer(offer_id)
+    if refreshed and str(refreshed.get("totalAmount")) == str(offer.get("totalAmount")):
+        return refreshed, [a["airline_iata_code"] for a in wanted]
+    update([])  # the price moved (or couldn't be confirmed): book as the traveler saw it
+    return offer, []
+
+
+def create_order(offer_id, passengers, *, confirmed=False, three_d_secure_session_id=None,
+                 loyalty_accounts=None):
     """
     Create a real order for an offer. **This charges money on a live token.**
 
@@ -664,6 +752,11 @@ def create_order(offer_id, passengers, *, confirmed=False, three_d_secure_sessio
         # Not asked for — don't send documents the airline didn't request.
         for passenger in passengers:
             passenger.pop("identity_documents", None)
+
+    # The first traveler's frequent flyer number (they're the account holder),
+    # when the airline accepts it on this fare.
+    if loyalty_accounts:
+        offer, _ = _attach_loyalty(offer_id, offer, passengers[0], loyalty_accounts)
 
     # Duffel Payments (traveler's card) when a 3DS session is supplied; otherwise
     # the balance model. The card path is the default for a real product — the

@@ -7,6 +7,10 @@
   Lists every account with its role, workspace, 2FA state and activity, and
   offers the three actions an administrator needs: change role, reset password,
   and delete. Every action re-checks admin rights on the server.
+
+  The Google sign-in column links an @flybyai.net Google account to a Flyby
+  account and generates that person's sign-in portal ID and password
+  (api/sso_portal.py). The password is shown once, in a dialog, and never again.
 #}
 
 {% block style %}
@@ -72,6 +76,38 @@
   }
   #fly-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
   #fly-toast.err { border-color: rgba(248, 113, 113, .5); color: #fecaca; }
+
+  /* Google sign-in portal */
+  .fly-sso { min-width: 230px; }
+  .fly-sso .em { font-size: .82rem; font-weight: 700; }
+  .fly-sso .pid { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .78rem; color: var(--fly-muted); }
+  .fly-sso form { display: flex; gap: .35rem; }
+  .fly-sso input {
+    flex: 1; min-width: 0; padding: .38rem .55rem; border-radius: 8px; font: inherit; font-size: .8rem;
+    color: var(--fly-text); background: rgba(255, 255, 255, .04); border: 1px solid var(--fly-border);
+  }
+  .fly-sso input:focus { outline: 2px solid var(--fly-cta); outline-offset: 1px; }
+  .fly-sso .row { display: flex; gap: .35rem; margin-top: .4rem; }
+  .fly-badge.warn { background: rgba(251, 191, 36, .14); color: #fde68a; }
+
+  .fly-setup { margin-bottom: 1.2rem; padding: 1rem 1.2rem; }
+  .fly-setup summary { cursor: pointer; font-weight: 700; }
+  .fly-setup dl { display: grid; grid-template-columns: max-content 1fr; gap: .45rem 1rem; margin: .9rem 0 0; font-size: .85rem; }
+  .fly-setup dt { color: var(--fly-muted); }
+  .fly-setup dd { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+  .fly-setup p { color: var(--fly-muted); font-size: .85rem; margin: .8rem 0 0; }
+
+  dialog.fly-creds {
+    border: 1px solid var(--fly-border-strong); border-radius: 16px; padding: 1.4rem 1.5rem; max-width: 460px; width: calc(100vw - 32px);
+    color: var(--fly-text); background: #111a2e; box-shadow: 0 30px 60px -30px rgba(0, 0, 0, .9);
+  }
+  dialog.fly-creds::backdrop { background: rgba(3, 7, 18, .6); }
+  dialog.fly-creds h2 { font-size: 1.15rem; margin: 0 0 .3rem; }
+  dialog.fly-creds p { color: var(--fly-muted); font-size: .86rem; margin: 0 0 1rem; }
+  .fly-cred { display: flex; align-items: center; gap: .5rem; padding: .6rem .7rem; border: 1px solid var(--fly-border);
+    border-radius: 10px; margin-bottom: .5rem; }
+  .fly-cred span { color: var(--fly-muted); font-size: .75rem; width: 92px; flex-shrink: 0; }
+  .fly-cred code { flex: 1; font-size: .92rem; font-weight: 700; word-break: break-all; }
 </style>
 {% endblock %}
 
@@ -92,6 +128,20 @@
     </div>
   </div>
 
+  <details class="fly-panel fly-setup">
+    <summary>Google sign-in portal for @{{ sso_domain }}: what to enter in Google Admin</summary>
+    <dl>
+      <dt>Sign-in page URL</dt><dd>{{ sso_base }}/sso/saml</dd>
+      <dt>Sign-out page URL</dt><dd>{{ sso_base }}/sso/logout</dd>
+      <dt>Change password URL</dt><dd>{{ sso_base }}/sso/password</dd>
+      <dt>IdP entity ID</dt><dd>{{ sso_entity }}</dd>
+      <dt>Certificate</dt><dd><a href="/sso/certificate.pem">Download flyby-sso-certificate.pem</a></dd>
+      <dt>Google's ACS URL</dt><dd>{{ sso_acs or "Not set. Put SSO_ACS_URL and SSO_SP_ENTITY_ID from Google's SP details in .env" }}</dd>
+    </dl>
+    <p>Google Admin → Security → Authentication → SSO with third-party IdP → add a SAML profile with the values above,
+       then assign it to a test group first. Super admins always keep Google's own sign-in.</p>
+  </details>
+
   <div class="fly-panel fly-table-wrap">
     <table class="fly-table">
       <thead>
@@ -103,6 +153,7 @@
           <th class="fly-num">Trips</th>
           <th class="fly-num">Expenses</th>
           <th>Last sign-in</th>
+          <th>Google sign-in</th>
           <th style="text-align:right;">Actions</th>
         </tr>
       </thead>
@@ -149,6 +200,24 @@
               Never
             {% endif %}
           </td>
+          <td class="fly-sso">
+            {% set link = sso.get(user.uuid) %}
+            {% if link %}
+              <div class="em">{{ link.googleEmail }}</div>
+              <div class="pid">{{ link.portalId }}
+                {% if link.locked %}<span class="fly-badge warn">Locked</span>{% endif %}
+                · {{ link.lastLoginAt[:10] if link.lastLoginAt else "never used" }}</div>
+              <div class="row">
+                <button class="fly-act" onclick="ssoNewPassword({{ user.id }}, '{{ user.name | e }}')">New password</button>
+                <button class="fly-act danger" onclick="ssoUnlink({{ user.id }}, '{{ link.googleEmail | e }}')">Unlink</button>
+              </div>
+            {% else %}
+              <form onsubmit="return ssoLink(event, {{ user.id }}, '{{ user.name | e }}')">
+                <input type="email" name="googleEmail" placeholder="name@{{ sso_domain }}" aria-label="@{{ sso_domain }} Google account for {{ user.name }}" required>
+                <button class="fly-act" type="submit">Link</button>
+              </form>
+            {% endif %}
+          </td>
           <td>
             <div class="fly-actions">
               {% if user.is_admin() %}
@@ -168,7 +237,7 @@
           </td>
         </tr>
         {% else %}
-        <tr><td colspan="8" class="fly-dim" style="text-align:center; padding:2.5rem;">No accounts yet.</td></tr>
+        <tr><td colspan="9" class="fly-dim" style="text-align:center; padding:2.5rem;">No accounts yet.</td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -177,6 +246,19 @@
 </div>
 
 <div id="fly-toast"></div>
+
+<dialog class="fly-creds" id="fly-creds" aria-labelledby="fly-creds-title">
+  <h2 id="fly-creds-title">Portal login</h2>
+  <p id="fly-creds-note"></p>
+  <div class="fly-cred"><span>Google account</span><code id="cred-email"></code></div>
+  <div class="fly-cred"><span>Portal ID</span><code id="cred-id"></code>
+    <button class="fly-act" onclick="copyCred('cred-id')">Copy</button></div>
+  <div class="fly-cred"><span>Password</span><code id="cred-password"></code>
+    <button class="fly-act" onclick="copyCred('cred-password')">Copy</button></div>
+  <p style="margin-top:.8rem;">This password is shown only now. Give it to them privately. It's separate from their
+     Flyby website password, and they can change it at /sso/password.</p>
+  <div class="fly-actions"><button class="fly-act" onclick="closeCreds()">I've saved it</button></div>
+</dialog>
 
 <script>
   // Console actions. Each one calls an admin-guarded route and reflects the
@@ -220,6 +302,51 @@
   function resetPassword(userId) {
     if (!confirm('Reset this account to the default password?')) return;
     call(`/users/reset_password/${userId}`, { method: 'POST' }, 'Password reset', false);
+  }
+
+  // Google sign-in portal: link, new password, unlink.
+  function showCreds(body, name, heading) {
+    document.getElementById('fly-creds-title').textContent = heading;
+    document.getElementById('fly-creds-note').textContent = `For ${name}. Google sends them to the Flyby portal after they enter this email.`;
+    document.getElementById('cred-email').textContent = body.googleEmail;
+    document.getElementById('cred-id').textContent = body.portalId;
+    document.getElementById('cred-password').textContent = body.password;
+    document.getElementById('fly-creds').showModal();
+  }
+  function closeCreds() {
+    document.getElementById('cred-password').textContent = '';
+    document.getElementById('fly-creds').close();
+    window.location.reload();
+  }
+  async function copyCred(id) {
+    try { await navigator.clipboard.writeText(document.getElementById(id).textContent); notify('Copied'); }
+    catch (err) { notify('Copy failed — select it and copy by hand.', true); }
+  }
+  async function ssoRequest(url, options) {
+    try {
+      const response = await fetch(url, options);
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) { notify(body.error || 'That action failed.', true); return null; }
+      return body;
+    } catch (err) { notify('Could not reach the backend.', true); return null; }
+  }
+  async function ssoLink(event, userId, name) {
+    event.preventDefault();
+    const email = event.target.googleEmail.value.trim();
+    const body = await ssoRequest(`/users/sso/${userId}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ googleEmail: email }),
+    });
+    if (body) showCreds(body, name, 'Portal login created');
+    return false;
+  }
+  async function ssoNewPassword(userId, name) {
+    if (!confirm(`Generate a new portal password for ${name}? The current one stops working.`)) return;
+    const body = await ssoRequest(`/users/sso/${userId}/password`, { method: 'POST' });
+    if (body) showCreds(body, name, 'New portal password');
+  }
+  function ssoUnlink(userId, email) {
+    if (!confirm(`Unlink ${email}? Its portal login stops working, so it can't sign in to Google through Flyby.`)) return;
+    call(`/users/sso/${userId}`, { method: 'DELETE' }, 'Unlinked', true);
   }
 
   function deleteUser(userId, name) {

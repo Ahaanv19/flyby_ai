@@ -140,6 +140,11 @@ def sync():
     # trip covering them is added later.
     expenses = offerable(pending, _trip_windows(user.uuid))
     db.session.commit()
+    # "Auto-match expenses to trips" off: the charges still arrive, but filed
+    # without a trip, for the traveler to assign themselves.
+    profile = getattr(user, "profile", None)
+    if profile is not None and getattr(profile, "_auto_match_expenses", True) is False:
+        expenses = [{**e, "tripId": None, "tripName": None} for e in expenses]
     withdrawn = PlaidTransaction.query.filter_by(_user_id=user.uuid, _delivered=True, _removed=True).all()
     return jsonify({
         "configured": True,

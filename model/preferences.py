@@ -30,6 +30,9 @@ class TravelPreference(db.Model, RowMixin):
     # IATA code of the airport trips start from when the request doesn't say,
     # e.g. "SAN". Null means "not set" — the planner then asks or infers.
     _home_airport = db.Column(db.String(8), nullable=True)
+    # Notes the traveler writes in Settings ("no red-eyes", "aisle near the
+    # front"). The trip advisor reads them; a few clear ones also steer ranking.
+    _custom_preferences = db.Column(db.JSON, nullable=True)
 
     # Behavioural signals the app learns from (early-flight bookings, premium
     # vs budget choices) plus any preference the UI adds later.
@@ -50,6 +53,7 @@ class TravelPreference(db.Model, RowMixin):
         "budget_threshold_per_day": "_budget_threshold_per_day",
         "dietary_restrictions": "_dietary_restrictions",
         "home_airport": "_home_airport",
+        "custom_preferences": "_custom_preferences",
         "learning_data": "_learning_data",
         "created_at": "_created_at",
         "updated_at": "_updated_at",
@@ -87,6 +91,9 @@ class LoyaltyProgram(db.Model, RowMixin):
     _kind = db.Column(db.String(30), nullable=False, default="airline")
     _program_name = db.Column(db.String(255), nullable=False, default="")
     _member_id = db.Column(db.String(255), nullable=True)
+    # Elite status as the traveler states it ("Gold", "Platinum"). Flyby can't
+    # read balances or tiers from the airlines, so nothing here is made up.
+    _status = db.Column(db.String(60), nullable=True)
     _created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
     _updated_at = db.Column(db.DateTime, default=utcnow, onupdate=utcnow, nullable=False)
 
@@ -96,6 +103,7 @@ class LoyaltyProgram(db.Model, RowMixin):
         "kind": "_kind",
         "program_name": "_program_name",
         "member_id": "_member_id",
+        "status": "_status",
         "created_at": "_created_at",
         "updated_at": "_updated_at",
     }
@@ -149,19 +157,26 @@ def ensurePreferenceColumns():
     from sqlalchemy import inspect, text
 
     added = {
-        "_home_airport": "VARCHAR(8)",
+        "travel_preferences": {
+            "_home_airport": "VARCHAR(8)",
+            "_custom_preferences": "JSON",
+        },
+        "loyalty_programs": {
+            "_status": "VARCHAR(60)",
+        },
     }
     with app.app_context():
         inspector = inspect(db.engine)
-        if "travel_preferences" not in inspector.get_table_names():
-            return  # create_all will build it with every column
-        existing = {column["name"] for column in inspector.get_columns("travel_preferences")}
-        for name, sql_type in added.items():
-            if name not in existing:
-                with db.engine.begin() as connection:
-                    connection.execute(text(
-                        f"ALTER TABLE travel_preferences ADD COLUMN {name} {sql_type}"))
-                print(f"Added column travel_preferences.{name}")
+        tables = inspector.get_table_names()
+        for table, columns in added.items():
+            if table not in tables:
+                continue  # create_all will build it with every column
+            existing = {column["name"] for column in inspector.get_columns(table)}
+            for name, sql_type in columns.items():
+                if name not in existing:
+                    with db.engine.begin() as connection:
+                        connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}"))
+                    print(f"Added column {table}.{name}")
 
 
 def initPreferences():

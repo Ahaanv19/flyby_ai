@@ -187,6 +187,20 @@ class Itinerary(db.Model, RowMixin):
     }
 
 
+class FlightChangeNotice(db.Model):
+    """
+    An airline-initiated change already reported to the traveler, in
+    ``flight_change_notices``. The id is Duffel's change id, so each change is
+    emailed once even when several server processes check at the same time.
+    """
+    __tablename__ = 'flight_change_notices'
+
+    id = db.Column(db.String(64), primary_key=True)
+    _user_id = db.Column(db.String(36), nullable=False, index=True)
+    _trip_id = db.Column(db.String(64), nullable=True)
+    _created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+
+
 class TravelAlert(db.Model, RowMixin):
     """
     Travel Alert Model — disruption/risk notices for a trip, in ``travel_alerts``.

@@ -437,6 +437,8 @@ class Profile(db.Model, RowMixin):
     _notify_flight_disruptions = db.Column(db.Boolean, default=True, nullable=False)
     _notify_weekly_summary = db.Column(db.Boolean, default=False, nullable=False)
     _auto_match_expenses = db.Column(db.Boolean, default=True, nullable=False)
+    # When the weekly summary last went out, so it's sent at most once a week.
+    _weekly_summary_sent_at = db.Column(db.DateTime, nullable=True)
     # Email me when my account is signed in to. Security notices that matter
     # more than that (a changed password, a reset) are always sent.
     _notify_sign_in = db.Column(db.Boolean, default=True, nullable=False)
@@ -623,6 +625,7 @@ def ensureProfileColumns():
         "_notify_sign_in": "BOOLEAN NOT NULL DEFAULT 1",
         "_company_role": "VARCHAR(20)",
         "_company_joined_at": "DATETIME",
+        "_weekly_summary_sent_at": "DATETIME",
     }
     with app.app_context():
         inspector = inspect(db.engine)

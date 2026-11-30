@@ -171,6 +171,12 @@ def _traveler_brief(context, summary, request_text):
         lines.append(f"Preferred airlines: {', '.join(context['preferredAirlines'])}")
     if context.get("loyaltyAirlines"):
         lines.append(f"Loyalty programs: {', '.join(context['loyaltyAirlines'])}")
+    if context.get("eliteAirlines"):
+        lines.append(f"Elite status: {', '.join(context['eliteAirlines'])}")
+    if context.get("seatPreference"):
+        lines.append(f"Seat: prefers {context['seatPreference']}")
+    for note in context.get("travelerNotes") or []:
+        lines.append(f"Their own preference: {note}")
     if summary.get("requirements"):
         lines.append(f"Requirements already applied: {'; '.join(summary['requirements'])}")
     for note in summary.get("notes") or []:

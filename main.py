@@ -69,6 +69,7 @@ from api.stays_api import stays_api
 from api.oauth_login import (available_providers, complete_login, is_login_state,
                              oauth_login_api)
 from model.identity import UserIdentity
+from model.sso import SsoAccount
 from model.plaid import PlaidItem, PlaidTransaction
 from api.google_api import google_api
 from api.outlook_api import outlook_api
@@ -104,6 +105,14 @@ app.register_blueprint(google_api)      # /api/google/*  (Google Calendar sync)
 app.register_blueprint(outlook_api)     # /api/outlook/* (Outlook / Microsoft 365 sync)
 app.register_blueprint(email_api)       # /api/email/*   (email status + test message)
 app.register_blueprint(company_api)     # /api/company/* (company portals: join, request, manage)
+
+# Sign-in portal for @flybyai.net Google accounts (SAML IdP, api/sso_portal.py).
+from api.sso_portal import sso_portal  # noqa: E402
+app.register_blueprint(sso_portal)     # /sso/*
+
+# Weekly summary emails and airline flight-change alerts (api/background_jobs.py).
+from api import background_jobs  # noqa: E402
+background_jobs.init_app(app)
 
 
 # Tell Flask-Login the view function name of your login route
@@ -411,8 +420,12 @@ def utable():
             activity[user.uuid] = {"trips": 0, "expenses": 0, "role": "user",
                                    "two_factor": False, "company": None}
 
+    # Sign-in portal logins for @flybyai.net Google accounts, by Flyby account.
+    sso = {row._user_id: row.read() for row in SsoAccount.query.all()}
+    from api.sso_portal import _base_url, _setting, domain as sso_domain, idp_entity_id
     return render_template("utable.html", user_data=users, activity=activity,
-                           stats=_system_stats())
+                           stats=_system_stats(), sso=sso, sso_domain=sso_domain(),
+                           sso_base=_base_url(), sso_entity=idp_entity_id(), sso_acs=_setting("SSO_ACS_URL"))
 
 
 def _company_name(user):
@@ -536,7 +549,7 @@ def delete_user(user_id):
     for model in (Trip, Expense, Chat, Notification, Itinerary, TravelAlert,
                   CalendarSuggestion, Document, LoyaltyProgram, ClientCompany,
                   TravelPreference, ActiveSession, MfaCredential, UserRole,
-                  UserIdentity, PlaidItem, PlaidTransaction):
+                  UserIdentity, PlaidItem, PlaidTransaction, SsoAccount):
         try:
             model.query.filter_by(_user_id=user_uuid).delete()
         except Exception:  # noqa: BLE001
@@ -547,6 +560,66 @@ def delete_user(user_id):
     audit("user_deleted", target_user_id=user_id)
     AuditLog.record(current_user.uuid, "user_deleted", True, target_id=user_uuid)
     return jsonify({'message': 'User deleted successfully'}), 200
+
+
+def _same_origin():
+    """Console actions must come from the console itself, not another site."""
+    origin = request.headers.get("Origin") or request.headers.get("Referer") or ""
+    return not origin or origin.startswith(request.host_url.rstrip("/"))
+
+
+@app.route('/users/sso/<int:user_id>', methods=['POST', 'DELETE'])
+@login_required
+@admin_required
+@ip_allowlist()
+def sso_link(user_id):
+    """
+    Link an @flybyai.net Google account to this Flyby account and generate its
+    sign-in portal ID and password (POST), or remove the portal login (DELETE).
+    The password is returned once, here, and stored only as a hash.
+    """
+    from api.sso_portal import PortalError, link_account, unlink_account
+    if not _same_origin():
+        return jsonify({'error': 'Request refused.'}), 403
+    user = User.query.get(user_id)
+    if not user:
+        return jsonify({'error': 'User not found'}), 404
+    if request.method == 'DELETE':
+        account = SsoAccount.for_user(user.uuid)
+        if not account:
+            return jsonify({'error': 'No portal login to remove.'}), 404
+        email = account._google_email
+        unlink_account(account)
+        AuditLog.record(current_user.uuid, "sso_portal_unlinked", True, target_id=user.uuid, google_email=email)
+        return jsonify({'message': f'{email} unlinked. Its portal login no longer works.'}), 200
+    data = request.get_json(silent=True) or {}
+    try:
+        account, password = link_account(user, data.get('googleEmail'), admin_uuid=current_user.uuid)
+    except PortalError as error:
+        return jsonify({'error': str(error)}), 400
+    AuditLog.record(current_user.uuid, "sso_portal_linked", True, target_id=user.uuid,
+                    google_email=account._google_email)
+    return jsonify({'message': 'Portal login created', 'googleEmail': account._google_email,
+                    'portalId': account._portal_id, 'password': password}), 201
+
+
+@app.route('/users/sso/<int:user_id>/password', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def sso_new_password(user_id):
+    """Generate a new portal password (the old one stops working). Returned once."""
+    from api.sso_portal import reset_password as reset_portal_password
+    if not _same_origin():
+        return jsonify({'error': 'Request refused.'}), 403
+    user = User.query.get(user_id)
+    account = SsoAccount.for_user(user.uuid) if user else None
+    if not account:
+        return jsonify({'error': 'This account has no portal login.'}), 404
+    password = reset_portal_password(account)
+    AuditLog.record(current_user.uuid, "sso_portal_password_reset", True, target_id=user.uuid)
+    return jsonify({'message': 'New password generated', 'googleEmail': account._google_email,
+                    'portalId': account._portal_id, 'password': password}), 200
 
 
 @app.route('/users/reset_password/<int:user_id>', methods=['POST'])

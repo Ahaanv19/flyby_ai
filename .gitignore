@@ -25,5 +25,7 @@ instance/data.json.*.bak
 
 # audit / runtime logs
 instance/audit.log*
+# SSO portal signing key (api/sso_portal.py) — never commit
+instance/sso/
 *.log
 

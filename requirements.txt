@@ -30,3 +30,6 @@ pymysql
 # Production WSGI server — what the Docker image runs (the Flask dev server in
 # main.py is for localhost only).
 gunicorn
+
+# SSO portal for @flybyai.net Google accounts: signs SAML responses (api/sso_portal.py)
+signxml>=4.0,<5

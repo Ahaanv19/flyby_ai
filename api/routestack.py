@@ -1,9 +1,10 @@
 """
 Flyby AI — hotels through RouteStack (routestack.ai, run by Custom Travel Solutions).
 
-Flights stay on Duffel. Hotels come from here whenever ROUTESTACK_API_KEY and
-ROUTESTACK_API_SECRET are set; otherwise ``/api/stays`` uses Duffel Stays as
-before.
+Hotels come from here whenever ROUTESTACK_API_KEY and ROUTESTACK_API_SECRET
+are set; otherwise ``/api/stays`` uses Duffel Stays as before. Flights stay on
+Duffel, except the airlines Duffel can't sell (``api.routestack_flights``),
+which use the auth and plumbing below.
 
 The flow, and how it maps onto the hotel endpoints the app already calls:
 
