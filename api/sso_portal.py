@@ -361,33 +361,66 @@ def build_response(context, email, now=None):
 # ---------------------------------------------------------------------------
 
 _STYLE = """
-:root{--ink:#0A1222;--muted:#56637A;--line:#E3E8F0;--blue:#2A5FCC;--bg:#F6F8FB;--bad:#B42318}
-*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);
-font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:var(--ink)}
-main{width:min(420px,calc(100vw - 32px));background:#fff;border:1px solid var(--line);border-radius:16px;padding:32px}
-.brand{font-weight:700;color:var(--blue);letter-spacing:-.01em;margin:0 0 20px}
-h1{font-size:22px;line-height:1.25;margin:0 0 8px;letter-spacing:-.02em}
-p{color:var(--muted);font-size:14px;line-height:1.55;margin:0 0 18px}
-label{display:block;font-size:13px;font-weight:600;margin:14px 0 6px}
-input{width:100%;font:inherit;font-size:15px;padding:11px 12px;border:1px solid var(--line);border-radius:10px;color:var(--ink)}
-input:focus{outline:2px solid var(--blue);outline-offset:1px;border-color:transparent}
-button{width:100%;margin-top:20px;font:inherit;font-weight:600;font-size:15px;padding:12px;border:0;border-radius:10px;
-background:var(--blue);color:#fff;cursor:pointer}button:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
-.err{background:#FEF3F2;border:1px solid #FECDCA;color:var(--bad);border-radius:10px;padding:10px 12px;font-size:14px;margin:0 0 14px}
-.ok{background:#ECFDF3;border:1px solid #ABEFC6;color:#067647;border-radius:10px;padding:10px 12px;font-size:14px;margin:0 0 14px}
-.small{font-size:12px;margin:18px 0 0}a{color:var(--blue)}
+:root{--navy:#141F38;--ink:#0F172A;--ink-2:#28354B;--muted:#6B7280;--line:#E3E8F0;--edge:#CBD3DF;
+--cta:#5B8BD9;--cta-hover:#4A7BCB;--link:#2A5FCC;--bad:#DC2626;--bad-soft:#FEF2F2;--page:#EEF2F8}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;padding:40px 12px;background:var(--page);color:var(--ink);
+font-family:"Plus Jakarta Sans",system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+main{width:min(540px,100%);margin:0 auto;background:#fff;border:1px solid var(--line);border-radius:16px;
+overflow:hidden;box-shadow:0 18px 40px -24px rgba(15,23,42,.35)}
+.bar{height:8px;background:linear-gradient(90deg,var(--navy),var(--cta))}
+.body{padding:40px 54px 24px}
+.logo{position:relative;width:min(300px,72vw);aspect-ratio:1820/400;overflow:hidden;margin:0 0 26px}
+.logo img{position:absolute;width:109%;left:-2.2%;top:-48.75%}
+.inner{padding:0 0 0 6px}
+.service{margin:0 0 26px;font-size:clamp(22px,6vw,28px);line-height:1.25;font-weight:500;color:var(--ink-2);letter-spacing:-.01em}
+.service b{font-weight:800;color:var(--cta)}
+h2{margin:0 0 10px;font-size:19px;font-weight:700;color:var(--ink)}
+p{margin:0 0 16px;font-size:15px;line-height:1.55;color:var(--muted)}
+.field{margin:0 0 16px}
+input{display:block;width:100%;height:50px;padding:0 16px;font:inherit;font-size:17px;color:var(--ink);
+background:#fff;border:1px solid var(--edge);border-radius:12px;transition:border-color .15s,box-shadow .15s}
+input::placeholder{color:#7A8496}
+input:focus{outline:none;border-color:var(--cta);box-shadow:0 0 0 3px rgba(91,139,217,.25)}
+input.invalid,input:user-invalid{border-color:var(--bad)}
+input.invalid::placeholder,input:user-invalid::placeholder{color:var(--bad)}
+input.invalid:focus,input:user-invalid:focus{box-shadow:0 0 0 3px rgba(220,38,38,.18)}
+.field-msg{display:none;margin:8px 0 0 16px;font-size:14px;color:var(--bad)}
+.field-msg.show,input:user-invalid+.field-msg{display:block}
+.actions{display:flex;align-items:center;gap:24px;margin:26px 0 0}
+button{padding:13px 22px;font:inherit;font-size:15px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;
+color:#fff;background:var(--cta);border:0;border-radius:12px;cursor:pointer;transition:background .15s}
+button:hover{background:var(--cta-hover)}button:focus-visible{outline:3px solid var(--navy);outline-offset:2px}
+a{color:var(--link)}a:focus-visible{outline:2px solid var(--cta);outline-offset:2px;border-radius:3px}
+.help{font-size:14px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;text-underline-offset:3px}
+.links{margin:32px 0 0;display:grid;gap:10px}
+.links a{font-size:13px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;text-underline-offset:3px}
+.copy{margin:30px 0 0;padding-top:16px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
+.err{margin:0 0 18px;padding:11px 14px;font-size:14px;color:var(--bad);background:var(--bad-soft);border:1px solid #FECACA;border-radius:10px}
+.ok{margin:0 0 18px;padding:11px 14px;font-size:14px;color:#166534;background:#F0FDF4;border:1px solid #BBF7D0;border-radius:10px}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+@media (max-width:520px){body{padding:16px 10px}.body{padding:30px 22px 20px}.inner{padding:0}}
 """
 
 
 def _page(title, body, nonce=None, status=200):
     script_src = f"'nonce-{nonce}'" if nonce else "'none'"
+    year = datetime.now(timezone.utc).year
     html = (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<meta name="robots" content="noindex"><title>{escape(title)} · Flyby AI</title>'
-            f'<style>{_STYLE}</style></head><body><main><p class="brand">Flyby AI</p>{body}</main></body></html>')
+            f'<link rel="icon" type="image/png" href="/static/assets/flyby-logo.png">'
+            f'<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
+            f'<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;700;800&display=swap">'
+            f'<style>{_STYLE}</style></head><body><main><div class="bar"></div><div class="body">'
+            f'<div class="logo"><img src="/static/assets/flyby-logo.png" alt="Flyby AI"></div><div class="inner">'
+            f'<h1 class="service"><b>Flyby</b> Authentication Service</h1>{body}'
+            f'<p class="copy">Copyright © {year} Flyby AI. All rights reserved.</p>'
+            f'</div></div></main></body></html>')
     response = Response(html, status=status, mimetype="text/html")
     response.headers["Content-Security-Policy"] = (
-        "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; "
+        "default-src 'none'; style-src 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src https://fonts.gstatic.com; img-src 'self' data:; "
         f"script-src {script_src}; form-action 'self' https://accounts.google.com https://www.google.com; "
         "frame-ancestors 'none'; base-uri 'none'")
     response.headers["Cache-Control"] = "no-store"
@@ -395,25 +428,46 @@ def _page(title, body, nonce=None, status=200):
     return response
 
 
-def _login_page(context_token, error=None, status=200):
+def _help_email():
+    """Where HELP and FORGOT go: SSO_HELP_EMAIL, else the address Flyby sends mail from."""
+    return _setting("SSO_HELP_EMAIL") or (current_app.config.get("MAIL_FROM") or "").strip()
+
+
+def _field(name, placeholder, message, *, kind="text", autocomplete="", value="", invalid=False, extra=""):
+    """One input in the portal's style, with the red "required" message under it."""
+    label = placeholder.rstrip(":*")
+    # Built outside the f-strings so this also runs on Python before 3.12.
+    aria = ' aria-invalid="true"' if invalid else ""
+    css = "invalid" if invalid else ""
+    show = " show" if invalid else ""
+    return (f'<div class="field"><label class="sr" for="{name}">{escape(label)}</label>'
+            f'<input id="{name}" name="{name}" type="{kind}" placeholder="{escape(placeholder, quote=True)}" '
+            f'autocomplete="{autocomplete}" value="{escape(value, quote=True)}" required '
+            f'aria-describedby="{name}-msg"{aria} class="{css}" {extra}>'
+            f'<div class="field-msg{show}" id="{name}-msg">{escape(message)}</div></div>')
+
+
+def _login_page(context_token, error=None, status=200, missing=(), portal_id=""):
     error_html = f'<div class="err" role="alert">{escape(error)}</div>' if error else ""
-    body = (f"<h1>Sign in to your @{escape(domain())} Google account</h1>"
-            "<p>Use the portal ID and password your Flyby admin gave you. They're separate from "
-            "your Flyby website password.</p>"
-            f'{error_html}<form method="post" action="/sso/saml/login" autocomplete="on">'
+    help_email = _help_email()
+    help_link = (f'<a class="help" href="mailto:{escape(help_email, quote=True)}?subject=Flyby%20sign-in%20portal">Help</a>'
+                 if help_email else "")
+    forgot = (f'<a href="mailto:{escape(help_email, quote=True)}?subject=Forgot%20my%20Flyby%20portal%20ID%20or%20password">'
+              'Forgot portal ID or password?</a>' if help_email else "")
+    body = (f'{error_html}<form method="post" action="/sso/saml/login" autocomplete="on" novalidate>'
             f'<input type="hidden" name="ctx" value="{escape(context_token, quote=True)}">'
-            '<label for="portal_id">Portal ID</label>'
-            '<input id="portal_id" name="portal_id" autocomplete="username" autocapitalize="characters" '
-            'spellcheck="false" placeholder="FLY-XXXX-XXXX" required autofocus>'
-            '<label for="password">Password</label>'
-            '<input id="password" name="password" type="password" autocomplete="current-password" required>'
-            '<button type="submit">Sign in</button></form>'
-            '<p class="small"><a href="/sso/password">Change your portal password</a></p>')
+            + _field("portal_id", "Portal ID:*", "Portal ID is a required field.", autocomplete="username",
+                     value=portal_id, invalid="portal_id" in missing,
+                     extra='autocapitalize="characters" spellcheck="false" autofocus')
+            + _field("password", "Password:*", "Password is a required field.", kind="password",
+                     autocomplete="current-password", invalid="password" in missing)
+            + f'<div class="actions"><button type="submit">Sign in</button>{help_link}</div></form>'
+            f'<div class="links">{forgot}<a href="/sso/password">Manage my portal password</a></div>')
     return _page("Sign in", body, status=status)
 
 
 def _error_page(message, status=400):
-    body = (f"<h1>Can't sign in here</h1><div class=\"err\" role=\"alert\">{escape(message)}</div>"
+    body = (f"<h2>Can't sign in here</h2><div class=\"err\" role=\"alert\">{escape(message)}</div>"
             "<p>Go back to Google and sign in with your email again. If this keeps happening, ask your Flyby admin.</p>")
     return _page("Can't sign in", body, status=status)
 
@@ -422,10 +476,10 @@ def _post_to_google(acs, saml_response, relay_state):
     nonce = secrets.token_urlsafe(16)
     relay = (f'<input type="hidden" name="RelayState" value="{escape(relay_state, quote=True)}">'
              if relay_state else "")
-    body = ("<h1>Signing you in to Google…</h1><p>One moment.</p>"
+    body = ("<h2>Signing you in to Google…</h2><p>One moment.</p>"
             f'<form id="to-google" method="post" action="{escape(acs, quote=True)}">'
             f'<input type="hidden" name="SAMLResponse" value="{escape(saml_response, quote=True)}">{relay}'
-            '<noscript><button type="submit">Continue to Google</button></noscript></form>'
+            '<noscript><div class="actions"><button type="submit">Continue to Google</button></div></noscript></form>'
             f'<script nonce="{nonce}">document.getElementById("to-google").submit();</script>')
     return _page("Signing in", body, nonce=nonce)
 
@@ -491,10 +545,14 @@ def saml_login():
         return _error_page("This sign-in page expired. Go back to Google and sign in again.")
     if not _audience_for(context.get("acs", ""), context.get("aud", "")):
         return _error_page("This sign-in request isn't from Google for this domain.")
+    portal_id, password = request.form.get("portal_id", ""), request.form.get("password", "")
+    missing = [name for name, value in (("portal_id", portal_id), ("password", password)) if not value.strip()]
+    if missing:
+        return _login_page(token, status=400, missing=missing, portal_id=portal_id.strip())
     try:
-        account = _check_credentials(request.form.get("portal_id", ""), request.form.get("password", ""))
+        account = _check_credentials(portal_id, password)
     except PortalError as error:
-        return _login_page(token, str(error), status=401)
+        return _login_page(token, str(error), status=401, portal_id=portal_id.strip())
 
     from model.user import User
     user = User.by_uuid(account._user_id)
@@ -536,27 +594,29 @@ def change_password():
             message = str(error)
     notice = ('<div class="ok" role="status">Password changed. Use it the next time Google sends you here.</div>'
               if done else (f'<div class="err" role="alert">{escape(message)}</div>' if message else ""))
-    body = ("<h1>Change your portal password</h1>"
+    body = ("<h2>Manage my portal password</h2>"
             "<p>This is the password for signing in to your Google account through Flyby, not your Flyby website password.</p>"
             f'{notice}<form method="post" action="/sso/password">'
-            '<label for="portal_id">Portal ID</label>'
-            '<input id="portal_id" name="portal_id" autocomplete="username" spellcheck="false" required>'
-            '<label for="password">Current password</label>'
-            '<input id="password" name="password" type="password" autocomplete="current-password" required>'
-            f'<label for="new_password">New password (at least {MIN_PASSWORD} characters)</label>'
-            f'<input id="new_password" name="new_password" type="password" autocomplete="new-password" minlength="{MIN_PASSWORD}" required>'
-            '<label for="confirm_password">New password again</label>'
-            f'<input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" minlength="{MIN_PASSWORD}" required>'
-            '<button type="submit">Change password</button></form>')
+            + _field("portal_id", "Portal ID:*", "Portal ID is a required field.", autocomplete="username",
+                     extra='autocapitalize="characters" spellcheck="false"')
+            + _field("password", "Current password:*", "Current password is a required field.", kind="password",
+                     autocomplete="current-password")
+            + _field("new_password", f"New password ({MIN_PASSWORD}+ characters):*",
+                     f"Use at least {MIN_PASSWORD} characters.", kind="password", autocomplete="new-password",
+                     extra=f'minlength="{MIN_PASSWORD}"')
+            + _field("confirm_password", "New password again:*", "Type the new password again.", kind="password",
+                     autocomplete="new-password", extra=f'minlength="{MIN_PASSWORD}"')
+            + '<div class="actions"><button type="submit">Change password</button></div></form>'
+            '<div class="links"><a href="https://accounts.google.com/">Go to Google sign-in</a></div>')
     return _page("Change password", body, status=200 if not message else 400)
 
 
 @sso_portal.route("/logout", methods=["GET"])
 def signed_out():
     """Google's Sign-out page URL."""
-    return _page("Signed out", "<h1>You're signed out</h1><p>You've signed out of your Google account. "
+    return _page("Signed out", "<h2>You're signed out</h2><p>You've signed out of your Google account. "
                                "Sign in again from any Google page.</p>"
-                               '<p><a href="https://accounts.google.com/">Go to Google sign-in</a></p>')
+                               '<div class="links"><a href="https://accounts.google.com/">Go to Google sign-in</a></div>')
 
 
 @sso_portal.route("/metadata", methods=["GET"])
