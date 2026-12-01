@@ -156,103 +156,42 @@ def is_safe_url(target):
 
 
 @app.route('/login', methods=['GET', 'POST'])
-@limiter.limit("10 per minute", methods=["POST"])  # throttle brute-force attempts
 def login():
     """
-    Sign in to the operations console.
-
-    The same accounts work here and in the React app — one users table, one
-    password — so an admin signs in with their normal Flyby email.
+    Sign in to the operations console: always through the Flyby Authentication
+    Service (portal ID + password, admins only — api/sso_portal.py). Email and
+    password no longer open the console; anything sent here goes to the portal.
     """
-    # In development, sign in on the address Google and Microsoft return to
-    # (localhost, not 127.0.0.1). Browsers keep their cookies separately, so a
-    # sign-in started on the other one could never finish.
-    canonical = urlparse(app.config.get('PUBLIC_BACKEND_URL') or '').netloc
-    if (request.method == 'GET' and canonical and request.host != canonical
-            and not app.config.get('IS_PRODUCTION')):
-        return redirect(app.config['PUBLIC_BACKEND_URL'] + request.full_path.rstrip('?'))
-    # A failed Google/Microsoft sign-in comes back here with its reason.
-    error = request.args.get('oauth_error') or None
     next_page = request.args.get('next', '') or request.form.get('next', '')
-    if request.method == 'POST':
-        username = request.form.get('username', '')
-        user = User.by_email(username)
-        if user and user.is_password(request.form.get('password', '')):
-            login_user(user)
-            user.touch_login()
-            audit("login_success", username=username)
-            AuditLog.record(user.uuid, "console_login", True)
-            if not is_safe_url(next_page):
-                return abort(400)
-            return redirect(next_page or url_for('index'))
-        else:
-            audit("login_failure", username=username)
-            error = 'Invalid email or password.'
-    return render_template("login.html", error=error, next=next_page)
+    if next_page and is_safe_url(next_page) and next_page.startswith('/') and not next_page.startswith('//'):
+        return redirect(url_for('sso_portal.console_sign_in', next=next_page))
+    return redirect(url_for('sso_portal.console_sign_in'))
 
 
 # ---------------------------------------------------------------------------
-# One sign-in for the app and the console
+# Opening the console from the app
 # ---------------------------------------------------------------------------
-# Someone already signed in to the app opens the console without typing their
-# password again: the app asks for a one-time link with its normal access token,
-# and the link signs that same account in here. Links last 60 seconds and work
-# once.
-
-_CONSOLE_HANDOFF_SALT = "console-handoff"
-_used_console_handoffs = {}
-
-
-def _console_serializer():
-    from itsdangerous import URLSafeTimedSerializer
-    return URLSafeTimedSerializer(app.config["SECRET_KEY"])
-
+# The app's "Flyby console" link opens the portal sign-in page. It no longer
+# signs anyone in by itself: the portal (admins only) is the console's one way in.
 
 @app.route('/api/console/handoff', methods=['POST'])
 @limiter.limit("20 per minute")
 def console_handoff():
-    """Give the signed-in app user a one-time link that signs them in to the console."""
-    import secrets as _secrets
-    from api.jwt_authorize import current_user_from_request
-    user = current_user_from_request()
-    if user is None:
-        return jsonify({"message": "Sign in to the app first.", "error": "unauthorized"}), 401
+    """
+    The app's "Flyby console" link. It used to sign the app user straight in;
+    now it opens the portal sign-in page, the console's only way in.
+    """
     target = (request.get_json(silent=True) or {}).get("next") or ""
-    if not (target.startswith("/") and not target.startswith("//")):
-        target = ""
-    code = _console_serializer().dumps(
-        {"u": user.uuid, "j": _secrets.token_urlsafe(12), "n": target}, salt=_CONSOLE_HANDOFF_SALT)
-    # The configured public address, not the request's: behind a proxy the
-    # request can look like plain http or like the app's own host.
     base = app.config.get('PUBLIC_BACKEND_URL') or request.host_url.rstrip('/')
-    return jsonify({"url": base + url_for('console_enter', code=code)})
+    if target.startswith("/") and not target.startswith("//"):
+        return jsonify({"url": base + url_for('sso_portal.console_sign_in', next=target)})
+    return jsonify({"url": base + url_for('sso_portal.console_sign_in')})
 
 
 @app.route('/console/enter')
 def console_enter():
-    """Finish the app-to-console handoff: sign the account in and open the console."""
-    import time as _time
-    from itsdangerous import BadSignature, SignatureExpired
-    try:
-        payload = _console_serializer().loads(request.args.get('code', ''), salt=_CONSOLE_HANDOFF_SALT, max_age=60)
-    except SignatureExpired:
-        return redirect(url_for('login', oauth_error="That link expired. Open the console from the app again, or sign in below."))
-    except BadSignature:
-        return redirect(url_for('login', oauth_error="That sign-in link isn't valid. Sign in below."))
-    now = _time.time()
-    for jti, used_at in list(_used_console_handoffs.items()):
-        if now - used_at > 120:
-            _used_console_handoffs.pop(jti, None)
-    if payload.get("j") in _used_console_handoffs:
-        return redirect(url_for('login', oauth_error="That link was already used. Sign in below."))
-    _used_console_handoffs[payload.get("j")] = now
-    user = User.by_uuid(payload.get("u"))
-    if user is None:
-        return redirect(url_for('login', oauth_error="That account no longer exists."))
-    login_user(user)
-    user.touch_login()
-    AuditLog.record(user.uuid, "console_login", True, method="app_handoff")
-    return redirect(payload.get("n") or url_for('index'))
+    """Old one-click console links now open the portal sign-in page instead."""
+    return redirect(url_for('sso_portal.console_sign_in'))
 
 
 @app.route('/account', methods=['GET', 'POST'])

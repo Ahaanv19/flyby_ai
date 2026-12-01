@@ -207,6 +207,9 @@ def authorize():
     provider_name = (request.args.get("provider") or "").lower()
     flow = "console" if request.args.get("flow") == "console" else "app"
     link_user = None
+    if flow == "console" and not request.args.get("link"):
+        # The console's only sign-in is the Flyby Authentication Service.
+        return redirect(url_for("sso_portal.console_sign_in"))
     if request.args.get("link") and flow == "console":
         # Connecting a provider to the account signed in to the console.
         from flask_login import current_user
@@ -473,10 +476,11 @@ def _resolve_user(provider_name, person, link_user_uuid):
 
 def _succeed(flow, user, provider_name, outcome, calendar=None, base=None):
     if flow == "console":
-        from flask_login import login_user
-        login_user(user)
-        user.touch_login()
-        return redirect(url_for("account", linked=provider_name) if outcome == "linked" else url_for("account"))
+        # Only connecting a provider to the admin already signed in to the
+        # console; signing in to the console goes through the portal.
+        if outcome != "linked":
+            return redirect(url_for("sso_portal.console_sign_in"))
+        return redirect(url_for("account", linked=provider_name))
     if outcome == "linked":
         return redirect(f"{_app_url(base)}/settings?{urlencode({'signin_linked': provider_name})}")
     jti = secrets.token_urlsafe(12)
@@ -489,7 +493,10 @@ def _succeed(flow, user, provider_name, outcome, calendar=None, base=None):
 
 def _fail(flow, message, base=None):
     if flow == "console":
-        return redirect(url_for("login", oauth_error=message))
+        from flask_login import current_user
+        if current_user.is_authenticated:
+            return redirect(url_for("account", oauth_error=message))
+        return redirect(url_for("sso_portal.console_sign_in"))
     return redirect(f"{_app_url(base)}/signed-in?{urlencode({'error': message})}")
 
 

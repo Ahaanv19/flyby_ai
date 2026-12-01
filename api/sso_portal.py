@@ -39,6 +39,7 @@ import secrets
 import zlib
 from datetime import datetime, timedelta, timezone
 from html import escape
+from urllib.parse import quote, urlparse
 
 from flask import Blueprint, Response, current_app, request
 from itsdangerous import BadSignature, URLSafeTimedSerializer
@@ -447,14 +448,40 @@ def _field(name, placeholder, message, *, kind="text", autocomplete="", value=""
             f'<div class="field-msg{show}" id="{name}-msg">{escape(message)}</div></div>')
 
 
-def _login_page(context_token, error=None, status=200, missing=(), portal_id=""):
+def _back_to_saml(token):
+    """This Google sign-in page again, for the same request from Google."""
+    return "/sso/saml/resume?ctx=" + quote(token, safe="")
+
+
+def _back_to_console(next_page=""):
+    return "/sso/console" + (f"?next={quote(next_page, safe='/')}" if next_page else "")
+
+
+def _safe_back(value):
+    """Where "Back to sign in" may go: one of the portal's own sign-in pages, never anywhere else."""
+    value = (value or "").strip()
+    parsed = urlparse(value)
+    if parsed.scheme or parsed.netloc or "\\" in value:
+        return ""
+    if parsed.path == "/sso/console" or (parsed.path == "/sso/saml/resume" and parsed.query.startswith("ctx=")):
+        return value
+    return ""
+
+
+def _login_page(context_token, error=None, status=200, missing=(), portal_id="",
+                action="/sso/saml/login", intro=None, back=None):
     error_html = f'<div class="err" role="alert">{escape(error)}</div>' if error else ""
+    # "Manage my portal password" remembers this page, so its "Back to sign in" returns here.
+    if back is None and action == "/sso/saml/login":
+        back = _back_to_saml(context_token)
+    manage = "/sso/password" + (f"?back={quote(back, safe='')}" if back else "")
+    intro_html = f"<p>{escape(intro)}</p>" if intro else ""
     help_email = _help_email()
     help_link = (f'<a class="help" href="mailto:{escape(help_email, quote=True)}?subject=Flyby%20sign-in%20portal">Help</a>'
                  if help_email else "")
     forgot = (f'<a href="mailto:{escape(help_email, quote=True)}?subject=Forgot%20my%20Flyby%20portal%20ID%20or%20password">'
               'Forgot portal ID or password?</a>' if help_email else "")
-    body = (f'{error_html}<form method="post" action="/sso/saml/login" autocomplete="on" novalidate>'
+    body = (f'{intro_html}{error_html}<form method="post" action="{escape(action, quote=True)}" autocomplete="on" novalidate>'
             f'<input type="hidden" name="ctx" value="{escape(context_token, quote=True)}">'
             + _field("portal_id", "Portal ID:*", "Portal ID is a required field.", autocomplete="username",
                      value=portal_id, invalid="portal_id" in missing,
@@ -462,7 +489,7 @@ def _login_page(context_token, error=None, status=200, missing=(), portal_id="")
             + _field("password", "Password:*", "Password is a required field.", kind="password",
                      autocomplete="current-password", invalid="password" in missing)
             + f'<div class="actions"><button type="submit">Sign in</button>{help_link}</div></form>'
-            f'<div class="links">{forgot}<a href="/sso/password">Manage my portal password</a></div>')
+            f'<div class="links">{forgot}<a href="{escape(manage, quote=True)}">Manage my portal password</a></div>')
     return _page("Sign in", body, status=status)
 
 
@@ -532,6 +559,21 @@ def saml_sign_in():
     return _login_page(token)
 
 
+@sso_portal.route("/saml/resume", methods=["GET"])
+def saml_resume():
+    """Back to the Google sign-in page (from "Manage my portal password"), for the same request from Google."""
+    if not _https_ok():
+        return _error_page("This page only works over a secure (https) connection.")
+    token = request.args.get("ctx", "")
+    try:
+        context = _serializer().loads(token, max_age=CONTEXT_MAX_AGE)
+    except BadSignature:
+        return _error_page("This sign-in page expired. Go back to Google and sign in again.")
+    if not _audience_for(context.get("acs", ""), context.get("aud", "")):
+        return _error_page("This sign-in request isn't from Google for this domain.")
+    return _login_page(token)
+
+
 @sso_portal.route("/saml/login", methods=["POST"])
 @limiter.limit("10 per minute; 60 per hour")
 def saml_login():
@@ -568,6 +610,89 @@ def saml_login():
     return _post_to_google(context["acs"], saml_response, context.get("rs") or "")
 
 
+# ---------------------------------------------------------------------------
+# The same portal login for the operations console (/users/table and the rest)
+# ---------------------------------------------------------------------------
+# The only way into the console. The portal ID and password sign in the Flyby
+# account they're linked to, with the same lockout and rate limits as Google
+# sign-in, and only if that account is a Flyby admin. Email + password and
+# Google/Microsoft no longer open the console (see main.login and
+# api/oauth_login.authorize). A first admin login, or one after a lockout, is
+# made on the server with `python sso_admin.py link ...`.
+
+_CONSOLE_INTRO = "Sign in to the Flyby console with your portal ID and password. Only Flyby admins can open it."
+
+
+def _console_serializer():
+    return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt="flyby-sso-console")
+
+
+def _safe_next(target):
+    """A console page to return to: a path on this server only, never another site."""
+    target = (target or "").strip()
+    if target.startswith("/") and not target.startswith("//") and "\\" not in target:
+        return target
+    return ""
+
+
+def _console_page(error=None, status=200, missing=(), portal_id="", next_page=""):
+    next_page = _safe_next(next_page)
+    token = _console_serializer().dumps({"n": next_page})
+    return _login_page(token, error, status, missing, portal_id, action="/sso/console/login", intro=_CONSOLE_INTRO,
+                       back=_back_to_console(next_page))
+
+
+@sso_portal.route("/console", methods=["GET"])
+def console_sign_in():
+    """The portal sign-in page, for the operations console."""
+    if not _https_ok():
+        return _error_page("This page only works over a secure (https) connection.")
+    return _console_page(next_page=request.args.get("next", ""))
+
+
+@sso_portal.route("/console/login", methods=["POST"])
+@limiter.limit("10 per minute; 60 per hour")
+def console_login():
+    """Check portal credentials and sign the linked Flyby account in to the console."""
+    from flask import redirect, url_for
+    from flask_login import login_user
+
+    if not _https_ok():
+        return _error_page("This page only works over a secure (https) connection.")
+    try:
+        context = _console_serializer().loads(request.form.get("ctx", ""), max_age=CONTEXT_MAX_AGE)
+    except BadSignature:
+        return _console_page("This sign-in page expired. Sign in again.", status=400)
+    next_page = _safe_next(context.get("n"))
+    portal_id, password = request.form.get("portal_id", ""), request.form.get("password", "")
+    missing = [name for name, value in (("portal_id", portal_id), ("password", password)) if not value.strip()]
+    if missing:
+        return _console_page(status=400, missing=missing, portal_id=portal_id.strip(), next_page=next_page)
+    try:
+        account = _check_credentials(portal_id, password)
+    except PortalError as error:
+        return _console_page(str(error), status=401, portal_id=portal_id.strip(), next_page=next_page)
+
+    from model.user import User
+    user = User.by_uuid(account._user_id)
+    if user is None:
+        return _console_page("This portal login isn't linked to a Flyby account anymore. Ask your admin.", 403,
+                             next_page=next_page)
+    if not user.is_admin():
+        AuditLog.record(user.uuid, "console_login", False, ip_address=_client_ip(), method="sso_portal",
+                        reason="not_admin")
+        return _console_page("Only Flyby admins can open the console. Your portal login still works for Google.",
+                             403, next_page=next_page)
+    account._failed_attempts = 0
+    account._locked_until = None
+    account._last_login_at = utcnow()
+    db.session.commit()
+    login_user(user)
+    user.touch_login()
+    AuditLog.record(user.uuid, "console_login", True, ip_address=_client_ip(), method="sso_portal")
+    return redirect(next_page or url_for("index"))
+
+
 @sso_portal.route("/password", methods=["GET", "POST"])
 @limiter.limit("10 per minute; 60 per hour", methods=["POST"])
 def change_password():
@@ -575,6 +700,8 @@ def change_password():
     if not _https_ok():
         return _error_page("This page only works over a secure (https) connection.")
     message, done = None, False
+    # The sign-in page this was opened from; with none, the console sign-in.
+    back = _safe_back(request.values.get("back")) or _back_to_console()
     if request.method == "POST":
         new, confirm = request.form.get("new_password", ""), request.form.get("confirm_password", "")
         try:
@@ -592,11 +719,13 @@ def change_password():
             done = True
         except PortalError as error:
             message = str(error)
-    notice = ('<div class="ok" role="status">Password changed. Use it the next time Google sends you here.</div>'
+    notice = ('<div class="ok" role="status">Password changed. Use it the next time you sign in.</div>'
               if done else (f'<div class="err" role="alert">{escape(message)}</div>' if message else ""))
     body = ("<h2>Manage my portal password</h2>"
-            "<p>This is the password for signing in to your Google account through Flyby, not your Flyby website password.</p>"
+            "<p>This is your portal password, for signing in to Google and the Flyby console. "
+            "It's not your Flyby website password.</p>"
             f'{notice}<form method="post" action="/sso/password">'
+            f'<input type="hidden" name="back" value="{escape(back, quote=True)}">'
             + _field("portal_id", "Portal ID:*", "Portal ID is a required field.", autocomplete="username",
                      extra='autocapitalize="characters" spellcheck="false"')
             + _field("password", "Current password:*", "Current password is a required field.", kind="password",
@@ -607,7 +736,7 @@ def change_password():
             + _field("confirm_password", "New password again:*", "Type the new password again.", kind="password",
                      autocomplete="new-password", extra=f'minlength="{MIN_PASSWORD}"')
             + '<div class="actions"><button type="submit">Change password</button></div></form>'
-            '<div class="links"><a href="https://accounts.google.com/">Go to Google sign-in</a></div>')
+            f'<div class="links"><a href="{escape(back, quote=True)}">Back to sign in</a></div>')
     return _page("Change password", body, status=200 if not message else 400)
 
 
