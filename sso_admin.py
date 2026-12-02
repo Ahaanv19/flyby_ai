@@ -30,7 +30,11 @@ from api.sso_portal import PortalError, link_account, reset_password, unlink_acc
 
 
 def _user(email):
-    user = User.by_email((email or "").strip())
+    # Sign-in name first, then the account's email: some accounts (made with
+    # Google or Microsoft sign-in) have a sign-in name that isn't their email.
+    from __init__ import db
+    handle = (email or "").strip().lower()
+    user = User.by_email(handle) or User.query.filter(db.func.lower(User._email) == handle).first()
     if user is None:
         sys.exit(f"No Flyby account with the email {email}.")
     return user

@@ -33,6 +33,9 @@ class TravelPreference(db.Model, RowMixin):
     # Notes the traveler writes in Settings ("no red-eyes", "aisle near the
     # front"). The trip advisor reads them; a few clear ones also steer ranking.
     _custom_preferences = db.Column(db.JSON, nullable=True)
+    # "manual" (I choose everything) or "autonomous" (Book it for me). Kept on
+    # the account so it's the same on every browser and on every site address.
+    _booking_mode = db.Column(db.String(20), nullable=True)
 
     # Behavioural signals the app learns from (early-flight bookings, premium
     # vs budget choices) plus any preference the UI adds later.
@@ -54,6 +57,7 @@ class TravelPreference(db.Model, RowMixin):
         "dietary_restrictions": "_dietary_restrictions",
         "home_airport": "_home_airport",
         "custom_preferences": "_custom_preferences",
+        "booking_mode": "_booking_mode",
         "learning_data": "_learning_data",
         "created_at": "_created_at",
         "updated_at": "_updated_at",
@@ -160,6 +164,7 @@ def ensurePreferenceColumns():
         "travel_preferences": {
             "_home_airport": "VARCHAR(8)",
             "_custom_preferences": "JSON",
+            "_booking_mode": "VARCHAR(20)",
         },
         "loyalty_programs": {
             "_status": "VARCHAR(60)",
