@@ -152,16 +152,43 @@ def _announce_trip_changes(user, before):
         current_app.logger.warning("Trip change emails skipped: %s", error)
 
 
+def _trips_seeded(user, has_trips=False):
+    """
+    Whether this account has already had trips: the sample trip it starts with,
+    or its own. The app adds the sample trip only when this is False, so a
+    traveler who deletes every trip keeps an empty list instead of getting the
+    sample back on the next load. An account that has trips counts as seeded.
+    """
+    try:
+        profile = user.ensure_profile() if user else None
+        if profile is None:
+            return has_trips
+        if profile._trips_seeded_at is None and has_trips:
+            profile._trips_seeded_at = utcnow()
+            db.session.commit()
+        return profile._trips_seeded_at is not None
+    except Exception as error:  # noqa: BLE001 — never fail a load over this
+        db.session.rollback()
+        current_app.logger.warning("Trip seed flag unavailable: %s", error)
+        return has_trips
+
+
 @flyby_api.route('/trips', methods=['GET', 'PUT'])
 @token_required()
 def trips():
     """Load or save the caller's trips."""
     if request.method != 'PUT':
-        return _collection_endpoint(Trip, "trips", "trip_")()
+        rows = Trip.query.filter_by(_user_id=g.user_id).all()
+        return jsonify({
+            "trips": [row.read_client() for row in rows],
+            "seeded": _trips_seeded(g.current_user, bool(rows)),
+        }), 200
     before = _trip_snapshot(g.user_id)
     response = _collection_endpoint(Trip, "trips", "trip_")()
     status = response[1] if isinstance(response, tuple) else getattr(response, "status_code", 200)
     if status == 200:
+        # Any save, even of an empty list, means the account has had its trips.
+        _trips_seeded(g.current_user, True)
         _announce_trip_changes(g.current_user, before)
     return response
 

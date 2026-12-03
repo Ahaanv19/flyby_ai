@@ -93,8 +93,8 @@ class Trip(db.Model, RowMixin):
         data.update({
             "id": self.client_id,
             "destination": self._destination,
-            "startDate": iso(self._start_date),
-            "endDate": iso(self._end_date),
+            "startDate": self._client_date("startDate", self._start_date),
+            "endDate": self._client_date("endDate", self._end_date),
             "purpose": self._purpose or "",
             "status": self._status,
             "estimatedCost": self._total_estimated_cost or 0,
@@ -111,6 +111,24 @@ class Trip(db.Model, RowMixin):
         data.setdefault("hotel", None)
         data.setdefault("chatId", None)
         return data
+
+    def _client_date(self, key, day):
+        """
+        One of the trip's dates, for the app.
+
+        The column keeps only the day. Sent bare ("2026-12-15"), the browser
+        reads that as midnight UTC, which is the evening before anywhere in the
+        Americas: after a reload a trip showed a day early, and "Confirm & Book"
+        searched flights for the day before. So this returns the value the app
+        saved when it still names the same day, and otherwise noon UTC on that
+        day, which is the same calendar day from UTC-11 to UTC+11.
+        """
+        if day is None:
+            return None
+        sent = (self._client_data or {}).get(key)
+        if isinstance(sent, str) and len(sent.strip()) > 10 and parse_date(sent) == day:
+            return sent
+        return f"{day.isoformat()}T12:00:00.000Z"
 
     def apply_client(self, data):
         """

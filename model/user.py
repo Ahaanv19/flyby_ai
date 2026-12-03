@@ -439,6 +439,10 @@ class Profile(db.Model, RowMixin):
     _auto_match_expenses = db.Column(db.Boolean, default=True, nullable=False)
     # When the weekly summary last went out, so it's sent at most once a week.
     _weekly_summary_sent_at = db.Column(db.DateTime, nullable=True)
+    # When this account was first given its trips (the sample trip, or its own).
+    # After that an empty trip list means the traveler deleted them all, and the
+    # sample trip must not be put back.
+    _trips_seeded_at = db.Column(db.DateTime, nullable=True)
     # Email me when my account is signed in to. Security notices that matter
     # more than that (a changed password, a reset) are always sent.
     _notify_sign_in = db.Column(db.Boolean, default=True, nullable=False)
@@ -626,6 +630,7 @@ def ensureProfileColumns():
         "_company_role": "VARCHAR(20)",
         "_company_joined_at": "DATETIME",
         "_weekly_summary_sent_at": "DATETIME",
+        "_trips_seeded_at": "DATETIME",
     }
     with app.app_context():
         inspector = inspect(db.engine)

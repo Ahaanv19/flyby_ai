@@ -108,6 +108,11 @@ def _moment(iso):
         return text
 
 
+def _day(value):
+    """A trip date as just its day ("2026-12-15"): trips carry a time only so browsers keep the right day."""
+    return str(value or "")[:10]
+
+
 def _utc_stamp(when):
     hour = when.hour % 12 or 12
     return f"{when.strftime('%b')} {when.day}, {when.year} at {hour}:{when.minute:02d} {'AM' if when.hour < 12 else 'PM'} UTC"
@@ -298,7 +303,7 @@ def trip_added(name, trip, app_url=None):
              f"with your trip and expenses.")
     note = f"Flyby didn't book or charge this — changes and cancellations are made on {site}."
     facts = [("Destination", destination), ("Airline", flight.get("airline")), ("Confirmation", reference),
-             ("Departs", _moment(trip.get("startDate"))), ("Returns", _moment(trip.get("endDate"))),
+             ("Departs", _moment(_day(trip.get("startDate")))), ("Returns", _moment(_day(trip.get("endDate")))),
              ("Amount you entered", _money(flight.get("price")) if flight.get("price") else None)]
     text_lines = [intro, "", *[f"{k}: {v}" for k, v in facts if v], "", note]
     blocks = _paragraph(intro) + _rows(facts) + _paragraph(note, muted=True)
@@ -322,7 +327,7 @@ def trip_cancelled(name, trip, app_url=None):
                if reference else
                "No airline booking was recorded on this trip, so there is nothing further to cancel.")
     facts = [("Destination", destination), ("Airline", flight.get("airline")), ("Confirmation", reference),
-             ("Was departing", _moment(trip.get("startDate")))]
+             ("Was departing", _moment(_day(trip.get("startDate"))))]
     text_lines = [intro, "", *[f"{k}: {v}" for k, v in facts if v], "", warning]
     blocks = _paragraph(intro) + _rows(facts) + _paragraph(warning, muted=True)
     if app_url:
@@ -412,6 +417,49 @@ def expense_submitted(approver_name, member_name, company_name, expense, note=No
     blocks = _paragraph(intro) + _rows(rows) + (
         _button("Review in Flyby", f"{app_url}/company") if app_url else "")
     return subject, "\n".join(text_lines), _page("An expense is waiting for you", blocks,
+                                                 footer=f"Sent because you're an admin of {company_name} on {BRAND}.")
+
+
+def expense_report_submitted(approver_name, member_name, company_name, report, expenses, note=None,
+                             app_url=None):
+    """One email for a whole report: the totals, then the line items (the first 25)."""
+    title = (report or {}).get("title") or "Expense report"
+    count = len(expenses or [])
+    subject = f"{member_name} sent you an expense report to approve"
+    intro = (f"Hi {_first_name(approver_name)}, {member_name} sent you an expense report to review for "
+             f"{company_name}: {count} expense{'s' if count != 1 else ''}.")
+    rows = [
+        ("Report", title),
+        ("Total", _money((report or {}).get("total"))),
+        ("Expenses", str(count)),
+        (f"Note from {_first_name(member_name)}", (note or "").strip()),
+    ]
+    shown = list(expenses or [])[:25]
+
+    def line(expense):
+        merchant = expense.get("merchant") or expense.get("description") or "Expense"
+        return (_moment(str(expense.get("date") or "")) or "", merchant,
+                _money(expense.get("amount"), expense.get("currency") or "USD"))
+
+    items = "".join(
+        f'<tr><td style="padding:7px 0;border-bottom:1px solid {LINE};color:{MUTED};font-size:13px;'
+        f'width:34%;">{escape(when)}</td>'
+        f'<td style="padding:7px 0;border-bottom:1px solid {LINE};color:{INK};font-size:13px;">{escape(merchant)}</td>'
+        f'<td style="padding:7px 0;border-bottom:1px solid {LINE};color:{INK};font-size:13px;font-weight:600;'
+        f'text-align:right;white-space:nowrap;">{escape(amount)}</td></tr>'
+        for when, merchant, amount in (line(e) for e in shown))
+    more = count - len(shown)
+    items_html = (f'<table role="presentation" width="100%" cellspacing="0" cellpadding="0" '
+                  f'style="margin:6px 0;border-top:1px solid {LINE};">{items}</table>') if items else ""
+    if more > 0:
+        items_html += _paragraph(f"And {more} more in Flyby.", muted=True)
+
+    text_lines = [intro, ""] + [f"{label}: {value}" for label, value in rows if value] + [""] + [
+        f"  {when} — {merchant} — {amount}" for when, merchant, amount in (line(e) for e in shown)
+    ] + ([f"  …and {more} more"] if more > 0 else []) + (["", f"Review it: {app_url}/company"] if app_url else [])
+    blocks = _paragraph(intro) + _rows(rows) + items_html + (
+        _button("Review in Flyby", f"{app_url}/company") if app_url else "")
+    return subject, "\n".join(text_lines), _page("An expense report is waiting for you", blocks,
                                                  footer=f"Sent because you're an admin of {company_name} on {BRAND}.")
 
 

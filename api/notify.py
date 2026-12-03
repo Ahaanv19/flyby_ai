@@ -242,6 +242,13 @@ def expense_submitted(approver, member, company, expense, note=None):
 
 
 @_guard
+def expense_report_submitted(approver, member, company, report, expenses, note=None):
+    """A traveler sent a whole expense report to this company admin. One email per report. Always sent."""
+    return _send(approver, "expense_report_submitted", templates.expense_report_submitted(
+        approver.name, member.name, company._name, report, expenses, note, _app_url()))
+
+
+@_guard
 def expense_decided(member, expense, decision, reviewer_name, note=None):
     """The traveler hears that their expense was approved or sent back. Follows "Expense approvals"."""
     if not _setting(member, "_notify_expense_approvals"):

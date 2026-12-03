@@ -538,6 +538,97 @@ def approvers():
     return jsonify({"portal": {"id": company.id, "name": company._name}, "role": role, "approvers": rows}), 200
 
 
+def _mark_sent(expense, approver, company, note, include_receipt, report=None):
+    """Record that ``expense`` is with ``approver`` for a decision. The caller commits."""
+    data = dict(expense._client_data or {})
+    data["approval"] = {
+        "approverId": approver.user_id,
+        "approverName": _display_name(approver),
+        "companyId": company.id,
+        "sentAt": _iso_now(),
+        "note": note,
+        "includeReceipt": include_receipt,
+        "decision": None,
+        "decidedAt": None,
+        "decidedById": None,
+        "decidedByName": None,
+        "decisionNote": None,
+    }
+    if report:
+        # Sent as part of an expense report: the manager sees which one.
+        data["approval"]["report"] = report
+    for key in Expense.APPROVAL_COPIES:
+        data.pop(key, None)
+    expense._client_data = data
+    expense._status = "submitted"
+    expense._submitted_at = utcnow()
+    expense._company_id = company.id
+    expense._approved_at = None
+    expense._approved_by = None
+
+
+@company_api.route('/reports/send', methods=['POST'])
+@token_required()
+def send_report():
+    """
+    Send an expense report — several of your expenses at once — to an admin of
+    your company. Each expense goes into their approvals queue as usual, and they
+    get one email for the whole report rather than one per expense.
+    """
+    body = request.get_json(silent=True) or {}
+    profile, company, role = _membership(g.current_user)
+    if not company:
+        return _fail("Join your company in Flyby first. Expense reports go to a manager in your company.",
+                     409, "not_in_company")
+    approver_id = str(body.get("approverId") or "").strip()
+    approver = Profile.query.filter_by(_user_id=approver_id, _company_id=company.id, _company_role="admin").first() \
+        if approver_id else None
+    if not approver or approver_id == g.user_id:
+        return _fail("Choose one of your company's admins.", 400, "not_an_approver")
+
+    ids = body.get("expenseIds")
+    if not isinstance(ids, list) or not ids:
+        return _fail("The report has no expenses in it.", 400, "empty_report")
+    ids = [str(i).strip() for i in ids if str(i).strip()][:500]
+
+    expenses, missing, approved = [], [], []
+    for expense_id in dict.fromkeys(ids):
+        expense = _own_expense(expense_id)
+        if not expense:
+            missing.append(expense_id)
+        elif (expense.approval or {}).get("decision") == "approved":
+            approved.append(expense_id)
+        else:
+            expenses.append(expense)
+    if not expenses:
+        if missing:
+            return _fail("Couldn't find those expenses. If you just added them, try again in a moment.",
+                         404, "expense_not_found")
+        return _fail("Everything in this report is already approved.", 409, "already_approved")
+
+    title = _clean(body.get("title"), 200) or "Expense report"
+    note = _clean(body.get("note"), 2000) or None
+    include_receipt = bool(body.get("includeReceipt", True))
+    total = round(sum(float(e._amount or 0) for e in expenses), 2)
+    report = {"id": f"rpt_{new_uuid()[:12]}", "title": title, "count": len(expenses), "total": total}
+    for expense in expenses:
+        _mark_sent(expense, approver, company, note, include_receipt, report)
+    db.session.commit()
+
+    AuditLog.record(g.user_id, "expense_report_sent_for_approval", True, target_type="expense_report",
+                    target_id=report["id"], company_id=company.id, approver_id=approver.user_id,
+                    expense_count=len(expenses))
+    approver_user = User.by_uuid(approver.user_id)
+    if approver_user:
+        notify.expense_report_submitted(approver_user, g.current_user, company, report,
+                                        [e.read_client() for e in expenses], note)
+    return jsonify({
+        "expenses": [e.read_client() for e in expenses],
+        "report": report,
+        "skipped": {"missing": missing, "approved": approved},
+    }), 200
+
+
 @company_api.route('/expenses/<expense_id>/send', methods=['POST'])
 @token_required()
 def send_expense(expense_id):
@@ -561,30 +652,8 @@ def send_expense(expense_id):
         return _fail(f"{current.get('decidedByName') or 'A manager'} already approved this expense.",
                      409, "already_approved")
 
-    approver_name = _display_name(approver)
     note = _clean(body.get("note"), 1000) or None
-    data = dict(expense._client_data or {})
-    data["approval"] = {
-        "approverId": approver.user_id,
-        "approverName": approver_name,
-        "companyId": company.id,
-        "sentAt": _iso_now(),
-        "note": note,
-        "includeReceipt": bool(body.get("includeReceipt", True)),
-        "decision": None,
-        "decidedAt": None,
-        "decidedById": None,
-        "decidedByName": None,
-        "decisionNote": None,
-    }
-    for key in Expense.APPROVAL_COPIES:
-        data.pop(key, None)
-    expense._client_data = data
-    expense._status = "submitted"
-    expense._submitted_at = utcnow()
-    expense._company_id = company.id
-    expense._approved_at = None
-    expense._approved_by = None
+    _mark_sent(expense, approver, company, note, bool(body.get("includeReceipt", True)))
     db.session.commit()
 
     AuditLog.record(g.user_id, "expense_sent_for_approval", True, target_type="expense", target_id=expense.id,
