@@ -104,6 +104,22 @@ def password_reset(user, link, minutes=30):
     return _send(user, "password_reset", templates.password_reset(user.name, link, minutes))
 
 
+def portal_setup(user, google_email, link, *, inviter_name=None, hours=72):
+    """
+    An admin linked an @flybyai.net Google account to this Flyby account: email
+    the address on the account a link to choose the portal ID and password.
+    Always sent. Delivered on the spot, not queued, because the admin is waiting
+    to hear whether it went: returns ``(sent, problem)``.
+    """
+    try:
+        subject, text, html = templates.portal_setup(user.name, google_email, link, inviter_name=inviter_name,
+                                                     hours=hours, console=user.is_admin())
+        return mailer.send_now(user.email, subject, text, html, kind="sso_portal_setup", user_id=user.uuid)
+    except Exception as error:  # noqa: BLE001
+        logger.warning("Portal setup email not sent: %s", error)
+        return False, "The email couldn't be sent."
+
+
 @_guard
 def two_factor_changed(user, enabled):
     """Two-step verification was turned on or off. Always sent."""

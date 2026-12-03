@@ -10,13 +10,17 @@ signed SAML response that signs them in.
     GET/POST /sso/saml           sign-in page (Google's "Sign-in page URL")
     POST     /sso/saml/login     check portal credentials, answer Google
     GET/POST /sso/password       change the portal password ("Change password URL")
+    GET/POST /sso/setup          choose a portal ID and password (the emailed link)
     GET      /sso/logout         signed-out page ("Sign-out page URL")
     GET      /sso/metadata       IdP metadata (entity ID, sign-in URL, certificate)
     GET      /sso/certificate.pem  the certificate to upload to Google Admin
 
-Credentials are created by an admin in the user console (``/utable``): the
-admin enters someone's @flybyai.net address, and Flyby generates their portal ID
-and a strong password, shown once and stored only as a hash.
+Credentials start in the user console (``/utable``): the admin enters someone's
+@flybyai.net address, and Flyby emails the address on their Flyby account a
+one-time link (72 hours) to choose their own portal ID and password. If that
+email can't be sent, the console shows the admin the link to pass on instead.
+``sso_admin.py link`` and the console's New password button still generate a
+strong password, shown once. Passwords are stored only as a hash.
 
 Configuration (.env):
     SSO_DOMAIN          the Workspace domain (default flybyai.net)
@@ -33,6 +37,7 @@ account for 15 minutes, and attempts are rate-limited per address.
 """
 
 import base64
+import hashlib
 import os
 import re
 import secrets
@@ -64,6 +69,8 @@ ASSERTION_MINUTES = 5
 MAX_FAILURES = 5
 LOCK_MINUTES = 15
 MIN_PASSWORD = 12
+SETUP_HOURS = 72                   # how long an emailed setup link works
+_CHOSEN_ID = re.compile(r"^[A-Z0-9][A-Z0-9._\-]{3,31}$")
 _ID = re.compile(r"^[A-Za-z_][\w.\-]{0,255}$")
 
 # Portal IDs and passwords avoid characters people misread (0/O, 1/l/I).
@@ -200,8 +207,8 @@ def valid_google_email(email):
     return email if re.fullmatch(r"[a-z0-9._%+\-]+@" + re.escape(domain()), email) else None
 
 
-def link_account(user, google_email, admin_uuid=None):
-    """Link a Google account to a Flyby user and generate their portal credentials. Returns (account, password)."""
+def _linkable_email(user, google_email):
+    """The Google address to link to this Flyby user, or raise PortalError saying why not."""
     email = valid_google_email(google_email)
     if not email:
         raise PortalError(f"Enter an @{domain()} Google account address.")
@@ -210,6 +217,12 @@ def link_account(user, google_email, admin_uuid=None):
     taken = SsoAccount.by_google_email(email)
     if taken:
         raise PortalError(f"{email} is already linked to another Flyby account.")
+    return email
+
+
+def link_account(user, google_email, admin_uuid=None):
+    """Link a Google account to a Flyby user and generate their portal credentials. Returns (account, password)."""
+    email = _linkable_email(user, google_email)
     password = new_password()
     account = SsoAccount(_user_id=user.uuid, _google_email=email, _portal_id=_new_portal_id(),
                          _password_hash=generate_password_hash(password), _created_by=admin_uuid)
@@ -218,14 +231,112 @@ def link_account(user, google_email, admin_uuid=None):
     return account, password
 
 
+def invite_account(user, google_email, admin_uuid=None):
+    """
+    Link a Google account to a Flyby user and leave the portal ID and password
+    for them to choose (``setup_link``). Until they do, the login has a random
+    placeholder ID nobody is told and a password nothing matches.
+    """
+    email = _linkable_email(user, google_email)
+    account = SsoAccount(_user_id=user.uuid, _google_email=email, _portal_id=_new_portal_id(),
+                         _password_hash=_unusable_hash(), _created_by=admin_uuid,
+                         _setup_pending=True, _setup_sent_at=utcnow())
+    db.session.add(account)
+    db.session.commit()
+    return account
+
+
+def renew_setup(account):
+    """A fresh setup link for a login still waiting to be set up; earlier links stop working."""
+    account._password_hash = _unusable_hash()
+    account._setup_sent_at = utcnow()
+    db.session.commit()
+
+
 def reset_password(account):
     password = new_password()
     account._password_hash = generate_password_hash(password)
     account._password_set_at = utcnow()
     account._failed_attempts = 0
     account._locked_until = None
+    # An admin handing out a password finishes any setup that was waiting.
+    account._setup_pending = False
     db.session.commit()
     return password
+
+
+# ---------------------------------------------------------------------------
+# Setup links (the person chooses their own portal ID and password)
+# ---------------------------------------------------------------------------
+# A link carries the account and a fingerprint of its current password hash.
+# Choosing a password, a new setup email, or an admin's New password all change
+# the hash, so a link works once and only until it's replaced.
+
+def _unusable_hash():
+    return generate_password_hash(secrets.token_urlsafe(32))
+
+
+def _fingerprint(account):
+    return hashlib.sha256((account._password_hash or "").encode()).hexdigest()[:24]
+
+
+def _setup_serializer():
+    return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt="flyby-sso-setup")
+
+
+def setup_link(account):
+    token = _setup_serializer().dumps({"a": account.id, "h": _fingerprint(account)})
+    return f"{_base_url()}/sso/setup?t={quote(token, safe='')}"
+
+
+def _setup_account(token):
+    """The login this setup link is for, or raise PortalError with what to tell the person."""
+    try:
+        data = _setup_serializer().loads(token or "", max_age=SETUP_HOURS * 3600)
+    except BadSignature:
+        raise PortalError("This setup link has expired or isn't complete. Ask your Flyby admin to send a new one.")
+    account = db.session.get(SsoAccount, data.get("a")) if isinstance(data, dict) else None
+    if account is None:
+        raise PortalError("This setup link is for a portal login that no longer exists. Ask your Flyby admin.")
+    if data.get("h") != _fingerprint(account):
+        if account._setup_pending:
+            raise PortalError("A newer setup email replaced this link. Use the link in the latest email.")
+        raise PortalError("Your portal login is already set up, so this link no longer works.")
+    if not account._setup_pending:
+        raise PortalError("Your portal login is already set up, so this link no longer works.")
+    return account
+
+
+def _chosen_portal_id(value, account):
+    portal_id = (value or "").strip().upper()
+    if not _CHOSEN_ID.fullmatch(portal_id):
+        raise PortalError("Choose a portal ID of 4 to 32 letters and numbers. Dots, dashes and underscores "
+                          "are fine after the first character.")
+    other = SsoAccount.by_portal_id(portal_id)
+    if other is not None and other.id != account.id:
+        raise PortalError("That portal ID is taken. Choose another.")
+    return portal_id
+
+
+def complete_setup(account, portal_id, password, confirm):
+    """Save the portal ID and password the person chose. Returns the portal ID as saved."""
+    portal_id = _chosen_portal_id(portal_id, account)
+    if len(password or "") < MIN_PASSWORD:
+        raise PortalError(f"Choose a password of at least {MIN_PASSWORD} characters.")
+    if len(password) > 256:
+        raise PortalError("Choose a password of at most 256 characters.")
+    if password != confirm:
+        raise PortalError("The passwords don't match.")
+    if password.strip().upper() == portal_id:
+        raise PortalError("Choose a password that isn't your portal ID.")
+    account._portal_id = portal_id
+    account._password_hash = generate_password_hash(password)
+    account._password_set_at = utcnow()
+    account._failed_attempts = 0
+    account._locked_until = None
+    account._setup_pending = False
+    db.session.commit()
+    return portal_id
 
 
 def unlink_account(account):
@@ -400,6 +511,8 @@ a{color:var(--link)}a:focus-visible{outline:2px solid var(--cta);outline-offset:
 .err{margin:0 0 18px;padding:11px 14px;font-size:14px;color:var(--bad);background:var(--bad-soft);border:1px solid #FECACA;border-radius:10px}
 .ok{margin:0 0 18px;padding:11px 14px;font-size:14px;color:#166534;background:#F0FDF4;border:1px solid #BBF7D0;border-radius:10px}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.hint{margin:-6px 0 16px 16px;font-size:13px}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--ink);letter-spacing:.02em}
 @media (max-width:520px){body{padding:16px 10px}.body{padding:30px 22px 20px}.inner{padding:0}}
 """
 
@@ -738,6 +851,74 @@ def change_password():
             + '<div class="actions"><button type="submit">Change password</button></div></form>'
             f'<div class="links"><a href="{escape(back, quote=True)}">Back to sign in</a></div>')
     return _page("Change password", body, status=200 if not message else 400)
+
+
+def _setup_form(token, google_email, console, error=None, missing=(), portal_id="", status=200):
+    error_html = f'<div class="err" role="alert">{escape(error)}</div>' if error else ""
+    where = "Google and the Flyby console" if console else "Google"
+    body = ("<h2>Choose your portal login</h2>"
+            f"<p>For <strong>{escape(google_email)}</strong>. You'll use this portal ID and password whenever you "
+            f"sign in to {where} with that address. It's separate from your Flyby website password.</p>"
+            f'{error_html}<form method="post" action="/sso/setup" novalidate>'
+            f'<input type="hidden" name="t" value="{escape(token, quote=True)}">'
+            + _field("portal_id", "Portal ID:*", "Choose a portal ID.", autocomplete="username",
+                     value=portal_id, invalid="portal_id" in missing,
+                     extra='autocapitalize="characters" spellcheck="false" autofocus minlength="4" maxlength="32"')
+            + '<p class="hint">4 to 32 letters and numbers; dots, dashes and underscores are fine. '
+              'Capitals don\'t matter.</p>'
+            + _field("new_password", f"Password ({MIN_PASSWORD}+ characters):*",
+                     f"Use at least {MIN_PASSWORD} characters.", kind="password", autocomplete="new-password",
+                     invalid="new_password" in missing, extra=f'minlength="{MIN_PASSWORD}"')
+            + _field("confirm_password", "Password again:*", "Type the password again.", kind="password",
+                     autocomplete="new-password", invalid="confirm_password" in missing,
+                     extra=f'minlength="{MIN_PASSWORD}"')
+            + '<div class="actions"><button type="submit">Save</button></div></form>')
+    return _page("Set up your portal login", body, status=status)
+
+
+@sso_portal.route("/setup", methods=["GET", "POST"])
+@limiter.limit("10 per minute; 60 per hour", methods=["POST"])
+def setup_login():
+    """The emailed link: the person chooses their own portal ID and password, once."""
+    if not _https_ok():
+        return _error_page("This page only works over a secure (https) connection.")
+    token = request.values.get("t", "")
+    try:
+        account = _setup_account(token)
+    except PortalError as error:
+        body = (f"<h2>This link doesn't work anymore</h2><div class=\"err\" role=\"alert\">{escape(str(error))}</div>"
+                "<p>If your portal login is already set up, sign in to Google with your work email as usual. "
+                "You can change the password from <a href=\"/sso/password\">Manage my portal password</a>.</p>")
+        return _page("Setup link", body, status=400)
+
+    from model.user import User
+    user = User.by_uuid(account._user_id)
+    console = bool(user and user.is_admin())
+    if request.method == "GET":
+        return _setup_form(token, account._google_email, console)
+
+    portal_id = request.form.get("portal_id", "")
+    password, confirm = request.form.get("new_password", ""), request.form.get("confirm_password", "")
+    missing = [name for name, value in (("portal_id", portal_id), ("new_password", password),
+                                        ("confirm_password", confirm)) if not value.strip()]
+    if missing:
+        return _setup_form(token, account._google_email, console, missing=missing,
+                           portal_id=portal_id.strip(), status=400)
+    try:
+        saved_id = complete_setup(account, portal_id, password, confirm)
+    except PortalError as error:
+        return _setup_form(token, account._google_email, console, str(error), portal_id=portal_id.strip(),
+                           status=400)
+    AuditLog.record(account._user_id, "sso_portal_setup_completed", True, ip_address=_client_ip(),
+                    google_email=account._google_email)
+    console_link = '<a href="/sso/console">Open the Flyby console</a>' if console else ""
+    body = ("<h2>You're all set</h2>"
+            '<div class="ok" role="status">Your portal login is ready.</div>'
+            f'<p>Your portal ID is <strong class="mono">{escape(saved_id)}</strong>.</p>'
+            f"<p>Next time you sign in to Google with {escape(account._google_email)}, Google brings you to the "
+            "Flyby page: enter this portal ID and the password you just chose.</p>"
+            f'<div class="links"><a href="https://accounts.google.com/">Go to Google sign-in</a>{console_link}</div>')
+    return _page("Portal login ready", body)
 
 
 @sso_portal.route("/logout", methods=["GET"])

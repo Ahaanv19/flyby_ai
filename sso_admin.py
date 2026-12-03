@@ -2,9 +2,11 @@
 Flyby AI — manage sign-in portal logins from the server's terminal.
 
 The console's only way in is the Flyby Authentication Service, and portal
-logins are normally created in the console (Accounts → Google sign-in). This is
-how the first admin gets one, or how an admin gets back in after a lockout. It
-needs a shell on the server, so it's only for people who run Flyby.
+logins are normally created in the console (Accounts → Google sign-in), which
+emails the person a link to choose their own portal ID and password. This is
+how the first admin gets one, or how an admin gets back in after a lockout, so
+it generates the password and prints it instead of emailing. It needs a shell
+on the server, so it's only for people who run Flyby.
 
     python sso_admin.py list
     python sso_admin.py link <flyby-account-email> <name@flybyai.net>
@@ -65,10 +67,11 @@ def main(argv):
             for row in rows:
                 user = User.by_uuid(row._user_id)
                 info = row.read()
-                print(f"{row._portal_id}  {row._google_email:<32} {user.email if user else '?':<32} "
+                print(f"{row._portal_id:<14}  {row._google_email:<32} {user.email if user else '?':<32} "
                       f"{'admin' if user and user.is_admin() else 'user ':<5}  "
-                      f"last used {info['lastLoginAt'][:10] if info['lastLoginAt'] else 'never'}"
-                      f"{'  LOCKED' if info['locked'] else ''}")
+                      + (f"setup emailed {(info['setupSentAt'] or '')[:10]}, not done yet" if info['pending'] else
+                         f"last used {info['lastLoginAt'][:10] if info['lastLoginAt'] else 'never'}")
+                      + f"{'  LOCKED' if info['locked'] else ''}")
             return
         if len(argv) < 2:
             sys.exit(__doc__)

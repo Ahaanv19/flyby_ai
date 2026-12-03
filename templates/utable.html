@@ -9,8 +9,10 @@
   and delete. Every action re-checks admin rights on the server.
 
   The Google sign-in column links an @flybyai.net Google account to a Flyby
-  account and generates that person's sign-in portal ID and password
-  (api/sso_portal.py). The password is shown once, in a dialog, and never again.
+  account (api/sso_portal.py). Linking emails the address on that Flyby account
+  a one-time link to choose their own portal ID and password; if the email
+  can't be sent, the dialog shows the link to pass on instead. New password
+  still generates one, shown once in a dialog and never again.
 #}
 
 {% block style %}
@@ -202,7 +204,15 @@
           </td>
           <td class="fly-sso">
             {% set link = sso.get(user.uuid) %}
-            {% if link %}
+            {% if link and link.pending %}
+              <div class="em">{{ link.googleEmail }}</div>
+              <div class="pid"><span class="fly-badge warn">Setup pending</span>
+                · emailed {{ link.setupSentAt[:10] if link.setupSentAt else "" }}</div>
+              <div class="row">
+                <button class="fly-act" onclick="ssoResend({{ user.id }}, '{{ user.name | e }}')">Resend email</button>
+                <button class="fly-act danger" onclick="ssoUnlink({{ user.id }}, '{{ link.googleEmail | e }}')">Unlink</button>
+              </div>
+            {% elif link %}
               <div class="em">{{ link.googleEmail }}</div>
               <div class="pid">{{ link.portalId }}
                 {% if link.locked %}<span class="fly-badge warn">Locked</span>{% endif %}
@@ -258,6 +268,19 @@
   <p style="margin-top:.8rem;">This password is shown only now. Give it to them privately. It's separate from their
      Flyby website password, and they can change it at /sso/password.</p>
   <div class="fly-actions"><button class="fly-act" onclick="closeCreds()">I've saved it</button></div>
+</dialog>
+
+<dialog class="fly-creds" id="fly-invite" aria-labelledby="fly-invite-title">
+  <h2 id="fly-invite-title">Setup email sent</h2>
+  <p id="fly-invite-note"></p>
+  <div class="fly-cred"><span>Google account</span><code id="invite-email"></code></div>
+  <div class="fly-cred"><span>Emailed to</span><code id="invite-to"></code></div>
+  <div id="invite-failed" hidden>
+    <div class="fly-cred"><span>Setup link</span><code id="invite-link"></code>
+      <button class="fly-act" onclick="copyCred('invite-link')">Copy</button></div>
+  </div>
+  <p id="invite-after" style="margin-top:.8rem;"></p>
+  <div class="fly-actions"><button class="fly-act" onclick="closeInvite()">Done</button></div>
 </dialog>
 
 <script>
@@ -330,14 +353,45 @@
       return body;
     } catch (err) { notify('Could not reach the backend.', true); return null; }
   }
+  // Linking emails them a link to choose their own portal ID and password.
+  function showInvite(body, name) {
+    const days = Math.round((body.hours || 72) / 24);
+    const failed = !body.emailed;
+    document.getElementById('fly-invite-title').textContent = failed ? "Linked, but the email didn't send" : 'Setup email sent';
+    document.getElementById('fly-invite-note').textContent = failed
+      ? `${body.problem || 'The mail server refused it.'} Send ${name} this link yourself, privately.`
+      : `${name} gets a link to choose their own portal ID and password.`;
+    document.getElementById('invite-email').textContent = body.googleEmail;
+    document.getElementById('invite-to').textContent = body.sentTo || 'No email on this account';
+    document.getElementById('invite-failed').hidden = !failed;
+    document.getElementById('invite-link').textContent = failed ? (body.setupLink || '') : '';
+    document.getElementById('invite-after').textContent = failed
+      ? `It works for ${days} days and only once. It's shown only now; Resend email makes a new one.`
+      : `The link works for ${days} days and only once. Until they use it, their Google sign-in through Flyby won't work. Resend email sends a new link if it expires.`;
+    document.getElementById('fly-invite').showModal();
+  }
+  function closeInvite() {
+    document.getElementById('invite-link').textContent = '';
+    document.getElementById('fly-invite').close();
+    window.location.reload();
+  }
   async function ssoLink(event, userId, name) {
     event.preventDefault();
-    const email = event.target.googleEmail.value.trim();
+    const form = event.target;
+    const button = form.querySelector('button');
+    button.disabled = true; button.textContent = 'Sending…';
     const body = await ssoRequest(`/users/sso/${userId}`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ googleEmail: email }),
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ googleEmail: form.googleEmail.value.trim() }),
     });
-    if (body) showCreds(body, name, 'Portal login created');
+    button.disabled = false; button.textContent = 'Link';
+    if (body) showInvite(body, name);
     return false;
+  }
+  async function ssoResend(userId, name) {
+    if (!confirm(`Email ${name} a new setup link? The one sent before stops working.`)) return;
+    const body = await ssoRequest(`/users/sso/${userId}/invite`, { method: 'POST' });
+    if (body) showInvite(body, name);
   }
   async function ssoNewPassword(userId, name) {
     if (!confirm(`Generate a new portal password for ${name}? The current one stops working.`)) return;

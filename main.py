@@ -69,7 +69,7 @@ from api.stays_api import stays_api
 from api.oauth_login import (available_providers, complete_login, is_login_state,
                              oauth_login_api)
 from model.identity import UserIdentity
-from model.sso import SsoAccount
+from model.sso import SsoAccount, ensureSsoColumns
 from model.plaid import PlaidItem, PlaidTransaction
 from api.google_api import google_api
 from api.outlook_api import outlook_api
@@ -513,11 +513,12 @@ def _same_origin():
 @ip_allowlist()
 def sso_link(user_id):
     """
-    Link an @flybyai.net Google account to this Flyby account and generate its
-    sign-in portal ID and password (POST), or remove the portal login (DELETE).
-    The password is returned once, here, and stored only as a hash.
+    Link an @flybyai.net Google account to this Flyby account (POST), or remove
+    the portal login (DELETE). Linking emails the address on the Flyby account
+    a one-time link to choose their own portal ID and password; if that email
+    can't be sent, the link comes back here for the admin to pass on.
     """
-    from api.sso_portal import PortalError, link_account, unlink_account
+    from api.sso_portal import PortalError, invite_account, unlink_account
     if not _same_origin():
         return jsonify({'error': 'Request refused.'}), 403
     user = User.query.get(user_id)
@@ -533,13 +534,47 @@ def sso_link(user_id):
         return jsonify({'message': f'{email} unlinked. Its portal login no longer works.'}), 200
     data = request.get_json(silent=True) or {}
     try:
-        account, password = link_account(user, data.get('googleEmail'), admin_uuid=current_user.uuid)
+        account = invite_account(user, data.get('googleEmail'), admin_uuid=current_user.uuid)
     except PortalError as error:
         return jsonify({'error': str(error)}), 400
     AuditLog.record(current_user.uuid, "sso_portal_linked", True, target_id=user.uuid,
-                    google_email=account._google_email)
-    return jsonify({'message': 'Portal login created', 'googleEmail': account._google_email,
-                    'portalId': account._portal_id, 'password': password}), 201
+                    google_email=account._google_email, setup="email")
+    return jsonify(_send_portal_setup(user, account)), 201
+
+
+@app.route('/users/sso/<int:user_id>/invite', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def sso_resend_setup(user_id):
+    """Email a new setup link to a portal login that isn't set up yet. Earlier links stop working."""
+    from api.sso_portal import renew_setup
+    if not _same_origin():
+        return jsonify({'error': 'Request refused.'}), 403
+    user = User.query.get(user_id)
+    account = SsoAccount.for_user(user.uuid) if user else None
+    if not account:
+        return jsonify({'error': 'This account has no portal login.'}), 404
+    if not account._setup_pending:
+        return jsonify({'error': 'They already set up their portal login. Use New password instead.'}), 409
+    renew_setup(account)
+    AuditLog.record(current_user.uuid, "sso_portal_setup_resent", True, target_id=user.uuid)
+    return jsonify(_send_portal_setup(user, account)), 200
+
+
+def _send_portal_setup(user, account):
+    """Email the setup link; what the console shows either way. The link is only returned if the email failed."""
+    from api import notify
+    from api.sso_portal import SETUP_HOURS, setup_link
+    link = setup_link(account)
+    sent, problem = notify.portal_setup(user, account._google_email, link,
+                                        inviter_name=current_user.name, hours=SETUP_HOURS)
+    result = {'googleEmail': account._google_email, 'sentTo': user.email, 'hours': SETUP_HOURS, 'emailed': sent}
+    if sent:
+        result['message'] = f'Setup email sent to {user.email}'
+    else:
+        result.update(message="The setup email couldn't be sent", problem=problem, setupLink=link)
+    return result
 
 
 @app.route('/users/sso/<int:user_id>/password', methods=['POST'])
@@ -813,6 +848,10 @@ with app.app_context():
         ensureCompanyColumns()
     except Exception as e:
         print(f"Company column init: {e}")
+    try:
+        ensureSsoColumns()
+    except Exception as e:
+        print(f"Sign-in portal column init: {e}")
     try:
         initUsers()
         initCompanies()

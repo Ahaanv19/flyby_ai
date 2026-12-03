@@ -178,6 +178,28 @@ def password_reset(name, link, minutes=30):
     return subject, text, html
 
 
+def portal_setup(name, google_email, link, *, inviter_name=None, hours=72, console=False):
+    """An admin linked a work Google account: choose the portal ID and password for it."""
+    subject = f"Set up your {BRAND} sign-in for {google_email}"
+    who = (inviter_name or "").strip() or f"A {BRAND} admin"
+    intro = f"Hi {_first_name(name)}, {who} linked your Google account {google_email} to your {BRAND} account."
+    where = f"Google and the {BRAND} console" if console else "Google"
+    explain = (f"When you sign in to {where} with {google_email}, you'll use a portal ID and password. "
+               "Choose them now.")
+    expiry = (f"This link works for {hours // 24} days and can be used once. If it expires, ask your "
+              f"{BRAND} admin to send a new one.")
+    separate = f"Your {BRAND} website password doesn't change."
+    ignore = f"If you weren't expecting this, don't use the link, and tell your {BRAND} admin."
+    text = "\n".join([intro, "", explain, "", f"Choose your portal ID and password: {link}", "", expiry,
+                      separate, ignore])
+    html = _page("Choose your portal login",
+                 _paragraph(intro) + _paragraph(explain) + _button("Choose my portal ID and password", link)
+                 + _paragraph(expiry, muted=True) + _paragraph(separate, muted=True)
+                 + _paragraph(ignore, muted=True),
+                 footer="Security notices like this one are always sent.")
+    return subject, text, html
+
+
 def two_factor_changed(name, enabled, when):
     state = "turned on" if enabled else "turned off"
     subject = f"Two-step verification was {state}"
