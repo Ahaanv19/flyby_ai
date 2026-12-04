@@ -372,8 +372,11 @@ def team():
     List the people in the caller's workspace and where each is traveling.
 
     The Team view's whole purpose is "see where colleagues are traveling," so
-    each member is returned with their soonest current-or-upcoming trip
-    (destination + dates only). Contact details are never exposed.
+    each member is returned with their soonest current-or-upcoming trip: where,
+    when, the flight and hotel on it, and the flight's status when Flyby knows
+    it. Company admins (and each person, for their own trip) also get what has
+    been spent on the trip and whether it's within the company's travel policy.
+    Contact details are never exposed.
     """
     from datetime import date
 
@@ -382,10 +385,15 @@ def team():
     if not company_id:
         return jsonify({"members": []}), 200
 
+    from model.company import TravelPolicy
     from model.user import Profile as ProfileModel
     from model.trip import Trip
 
     today = date.today()
+    viewer_is_admin = getattr(profile, "_company_role", None) == "admin"
+    # Read the policy without creating one: TravelPolicy.for_company's defaults
+    # are what the planner checks against when the company never set its own.
+    policy = TravelPolicy.query.filter_by(_company_id=company_id).first()
     rows = ProfileModel.query.filter_by(_company_id=company_id).all()
 
     members = []
@@ -395,6 +403,7 @@ def team():
             Trip.query
             .filter_by(_user_id=row.user_id)
             .filter(Trip._end_date >= today)
+            .filter(Trip._status != "cancelled")
             .order_by(Trip._start_date.asc())
             .first()
         )
@@ -405,6 +414,10 @@ def team():
                 "startDate": trip._start_date.isoformat() if trip._start_date else None,
                 "endDate": trip._end_date.isoformat() if trip._end_date else None,
             }
+            trip_data.update(_team_trip_details(trip, today))
+            if viewer_is_admin or row.user_id == g.user_id:
+                trip_data["spend"] = _team_trip_spend(trip)
+                trip_data["policy"] = _team_trip_policy(trip, policy)
 
         # Derive a team label from the job title (e.g. "Sales Director" -> "Sales").
         title = row.job_title or ""
@@ -421,6 +434,105 @@ def team():
         })
 
     return jsonify({"members": members}), 200
+
+
+def _team_trip_details(trip, today):
+    """The flight and hotel on a trip, for the Team view. Only what the trip actually holds."""
+    from model.trip import FlightChangeNotice
+
+    data = trip._client_data or {}
+    flight = trip._flight_details or data.get("flight") or {}
+    hotel = trip._hotel_details or data.get("hotel") or {}
+    details = {"flight": None, "hotel": None}
+
+    if isinstance(flight, dict) and (flight.get("airline") or flight.get("flightNumber")):
+        # The flight that matters now: the one out (through departure day), then the one home.
+        returning = bool(trip._start_date and trip._start_date < today and flight.get("returnFlightNumber"))
+        details["flight"] = {
+            "airline": flight.get("airline") or "",
+            "number": (flight.get("returnFlightNumber") if returning else flight.get("flightNumber")) or "",
+            "from": (flight.get("arrivalAirport") if returning else flight.get("departureAirport")) or "",
+            "to": (flight.get("departureAirport") if returning else flight.get("arrivalAirport")) or "",
+            "departs": (flight.get("returnDepartTime") if returning else flight.get("departTime")) or None,
+            "arrives": (flight.get("returnArrivalTime") if returning else flight.get("arrivalTime")) or None,
+            "leg": "return" if returning else "outbound",
+            "cabin": flight.get("cabinClass") or None,
+            "status": None,
+        }
+        # A status only when something reported one: the trip's own record, or
+        # an airline change Duffel told Flyby about. Never assumed.
+        status = data.get("flightStatus")
+        if isinstance(status, str) and status.strip():
+            details["flight"]["status"] = status.strip()[:60]
+        elif FlightChangeNotice.query.filter_by(_trip_id=trip.client_id).first():
+            details["flight"]["status"] = "Changed by the airline"
+
+    if isinstance(hotel, dict) and hotel.get("name"):
+        details["hotel"] = {
+            "name": hotel.get("name"),
+            "location": hotel.get("location") or "",
+            "pricePerNight": hotel.get("pricePerNight"),
+            "nights": hotel.get("nights"),
+            "reserved": bool(hotel.get("reserved")),
+        }
+    return details
+
+
+def _team_trip_spend(trip):
+    """What has been spent on this trip so far: the expenses filed against it, less any rejected."""
+    from model.expense import Expense
+
+    expenses = (Expense.query.filter_by(_user_id=trip._user_id, _trip_id=trip.client_id)
+                .filter(Expense._status != "rejected").all())
+    total = round(sum(float(e._amount or 0) for e in expenses), 2)
+    return {"total": total, "currency": (expenses[0]._currency if expenses else None) or "USD",
+            "count": len(expenses)}
+
+
+_CABIN_RANK = {"economy": 0, "premium_economy": 1, "premium economy": 1, "business": 2, "first": 3}
+
+
+def _team_trip_policy(trip, policy):
+    """
+    Whether a trip is within the company's travel policy, and why not.
+
+    Checks the flight fare, the cabin and the hotel's nightly rate against the
+    company's caps (with no policy saved, the defaults the planner uses), plus
+    any reasons the planner recorded when the trip was planned.
+    """
+    max_fare = policy._max_flight_price if policy else 1200.0
+    max_cabin = (policy._max_flight_class if policy else "economy") or "economy"
+    max_night = policy._max_nightly_hotel_rate if policy else 350.0
+    data = trip._client_data or {}
+    flight = trip._flight_details or data.get("flight") or {}
+    hotel = trip._hotel_details or data.get("hotel") or {}
+    reasons = []
+
+    def money(value):
+        return f"${value:,.0f}"
+
+    try:
+        fare = float(flight.get("price") or 0) if isinstance(flight, dict) else 0
+    except (TypeError, ValueError):
+        fare = 0
+    if max_fare and fare > max_fare:
+        reasons.append(f"Flight {money(fare)} is over the {money(max_fare)} fare limit")
+    cabin = str(flight.get("cabinClass") or "").lower().replace("-", "_") if isinstance(flight, dict) else ""
+    if cabin in _CABIN_RANK and _CABIN_RANK[cabin] > _CABIN_RANK.get(max_cabin.lower(), 0):
+        reasons.append(f"{cabin.replace('_', ' ').title()} cabin is above the {max_cabin.replace('_', ' ')} limit")
+    try:
+        nightly = float(hotel.get("pricePerNight") or 0) if isinstance(hotel, dict) else 0
+    except (TypeError, ValueError):
+        nightly = 0
+    if max_night and nightly > max_night:
+        reasons.append(f"Hotel {money(nightly)}/night is over the {money(max_night)} nightly limit")
+    for reason in data.get("approvalReasons") or []:
+        if isinstance(reason, str) and reason.strip() and reason not in reasons:
+            reasons.append(reason.strip()[:200])
+
+    if not reasons and not fare and not nightly:
+        return None  # nothing booked yet to check
+    return {"within": not reasons, "reasons": reasons}
 
 
 def _team_from_title(title):
