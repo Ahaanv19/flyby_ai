@@ -75,13 +75,14 @@ def _normalize_phone(raw):
     return re.sub(r"\D", "", cleaned)
 
 
-def _deliver_sms(phone, code):
+def _deliver_code(user, phone, code):
     """
-    Send the verification code.
+    Send a verification code: ``(sent, error, channel)``.
 
-    With Twilio configured the code is sent by SMS. Without it — the normal
-    local setup — the code is logged to the backend console so the flow is
-    fully testable, and it is never returned in the HTTP response.
+    By text when Twilio is configured. Without it, by email to the address on
+    the account, so a code always reaches the person and two-step verification
+    can't lock anyone out. With no mail server either, a development server
+    logs the code; a production server refuses rather than pretend.
     """
     sid = current_app.config.get("TWILIO_ACCOUNT_SID")
     token = current_app.config.get("TWILIO_AUTH_TOKEN")
@@ -101,16 +102,115 @@ def _deliver_sms(phone, code):
                 timeout=10,
             )
             if response.status_code < 300:
-                return True, None
-            return False, f"SMS provider returned {response.status_code}"
+                return True, None, "sms"
+            return False, f"SMS provider returned {response.status_code}", None
         except Exception as error:  # noqa: BLE001
-            return False, str(error)
+            return False, str(error), None
 
+    from api import mailer
+    if mailer.is_configured() and user is not None:
+        from api import email_templates as templates
+        subject, text, html = templates.verification_code(user.name, code, 10)
+        sent, problem = mailer.send_now(user.email, subject, text, html, kind="verification_code",
+                                        user_id=user.uuid)
+        return (True, None, "email") if sent else (False, problem, None)
+
+    if current_app.config.get("IS_PRODUCTION"):
+        return False, "No SMS provider or mail server is configured.", None
     current_app.logger.warning(
-        "[2FA] No SMS provider configured — verification code for %s is %s",
+        "[2FA] No SMS provider or mail server configured. Verification code for %s is %s",
         mask_phone(phone), code,
     )
-    return True, None
+    return True, None, "log"
+
+
+def _where_sent(user, phone, channel):
+    """What the app tells the person about where the code went."""
+    from api.mailer import mask
+    return mask(user.email) if channel == "email" else mask_phone(phone)
+
+
+# ---------------------------------------------------------------------------
+# The second step of signing in (see api.auth._password_grant)
+# ---------------------------------------------------------------------------
+# After a correct password, an account with two-step verification gets no
+# session yet: it gets a challenge (signed, ten minutes) and a code. The
+# session is only issued when the code checks out.
+
+SIGN_IN_CHALLENGE_SECONDS = 10 * 60
+
+
+def _challenge_serializer():
+    from itsdangerous import URLSafeTimedSerializer
+    return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt="flyby-sign-in-2fa")
+
+
+def requires_second_step(user):
+    profile = user.profile
+    return bool(profile and profile._two_factor_enabled and profile._two_factor_phone)
+
+
+# Sign-in codes sent per account in the last 15 minutes (per server process).
+# Five codes with five tries each keeps guessing a 6-digit code hopeless.
+_SIGN_IN_SENDS = {}
+_SIGN_IN_SENDS_MAX = 5
+
+
+def _may_send_sign_in_code(user_id):
+    from datetime import timedelta
+    cutoff = utcnow() - timedelta(minutes=15)
+    recent = [moment for moment in _SIGN_IN_SENDS.get(user_id, []) if moment > cutoff]
+    if len(recent) >= _SIGN_IN_SENDS_MAX:
+        _SIGN_IN_SENDS[user_id] = recent
+        return False
+    _SIGN_IN_SENDS[user_id] = recent + [utcnow()]
+    return True
+
+
+def start_sign_in_challenge(user):
+    """Send a sign-in code. Returns the challenge for the app, or None if no code could be sent."""
+    if not _may_send_sign_in_code(user.uuid):
+        return None
+    phone = user.profile._two_factor_phone
+    row, code = PendingVerification.issue(user.uuid, phone)
+    if row is None:
+        return None
+    sent, error, channel = _deliver_code(user, phone, code)
+    TwoFactorAuditLog.record(user.uuid, "sign_in_code", sent, phone, error, _client_ip(), _agent())
+    if not sent:
+        return None
+    return {
+        "challenge": _challenge_serializer().dumps({"u": user.uuid}),
+        "channel": channel,
+        "sentTo": _where_sent(user, phone, channel),
+    }
+
+
+def user_for_challenge(challenge):
+    """The account a sign-in challenge is for, or None once it's expired or tampered with."""
+    from itsdangerous import BadSignature
+    try:
+        data = _challenge_serializer().loads(challenge or "", max_age=SIGN_IN_CHALLENGE_SECONDS)
+    except BadSignature:
+        return None
+    user = User.by_uuid(data.get("u")) if isinstance(data, dict) else None
+    return user if user and requires_second_step(user) else None
+
+
+def check_sign_in_code(user, code):
+    """``"ok"`` or what's wrong with the code ("invalid", "expired", "too_many_attempts")."""
+    code = _clean(code, 10)
+    if not code or not code.isdigit() or len(code) != 6:
+        return "invalid"
+    pending = PendingVerification.query.filter_by(_user_id=user.uuid).first()
+    if pending is None:
+        return "expired"
+    outcome = pending.verify(code)
+    TwoFactorAuditLog.record(user.uuid, "sign_in_verify", outcome == "ok", pending._phone_number,
+                             None if outcome == "ok" else outcome, _client_ip(), _agent())
+    if outcome in ("ok", "expired", "too_many_attempts"):
+        pending.delete()
+    return outcome
 
 
 # ---------------------------------------------------------------------------
@@ -184,12 +284,13 @@ def twofa_send_sms():
     if row is None:
         return jsonify({"error": "Could not start verification. Please try again."}), 500
 
-    sent, error = _deliver_sms(phone, code)
+    sent, error, channel = _deliver_code(user, phone, code)
     TwoFactorAuditLog.record(user.uuid, "send_code", sent, phone, error, _client_ip(), _agent())
     if not sent:
         return jsonify({"error": "We couldn't send the code. Please try again."}), 502
 
-    return jsonify({"success": True, "maskedPhone": mask_phone(phone)}), 200
+    return jsonify({"success": True, "maskedPhone": mask_phone(phone), "channel": channel,
+                    "sentTo": _where_sent(user, phone, channel)}), 200
 
 
 @functions_api.route('/twofa-verify-sms', methods=['POST'])

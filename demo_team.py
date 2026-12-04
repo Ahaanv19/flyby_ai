@@ -2,8 +2,9 @@
 Flyby AI — five demo teammates for showing the Team page.
 
 Adds two people at the office and three traveling right now (flight, hotel,
-flight status, expenses so far, one of them over the travel policy) to the one
-active company portal, so the Team page has something to show a prospect.
+flight status, expenses so far, one of them over the travel policy and over
+budget) to the one active company portal, each with an illustrated avatar, so
+the Team page has something to show a prospect.
 They're ordinary rows, so the page shows them the way it shows real people.
 
     python demo_team.py add       add them, or move their trips to around today
@@ -27,6 +28,7 @@ Safe by design:
 
 import os
 import secrets
+import shutil
 import sys
 from datetime import date, datetime, timedelta
 
@@ -60,6 +62,7 @@ PEOPLE = [
                    "price": 612.0},
         "hotel": {"name": "The Langham, New York, Fifth Avenue", "location": "400 5th Ave, New York, NY",
                   "nightly": None},  # set above the company's nightly limit
+        "budget": 2000.0,  # set for this trip, and he's already past it
         "extras": [("meals", "Carbone", 212.40), ("transportation", "Yellow Cab", 68.90),
                    ("meals", "Joe's Pizza", 18.50)],
     }),
@@ -76,6 +79,24 @@ PEOPLE = [
     ("aisha.bello.demo@example.com", "Aisha Bello", "Finance Controller", None),
 ]
 EMAILS = [person[0] for person in PEOPLE]
+# Illustrated avatars drawn for these five (no real person's photo), in demo_assets/avatars.
+AVATARS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "demo_assets", "avatars")
+
+
+def _avatar_folder(user_uuid):
+    return os.path.join(app.config["STORAGE_FOLDER"], "avatars", user_uuid)
+
+
+def _set_avatar(user, profile, email):
+    """Put their picture where an uploaded avatar goes, and point the profile at it."""
+    source = os.path.join(AVATARS, email.split(".demo@")[0].replace(".", "-") + ".png")
+    if not os.path.isfile(source):
+        return
+    folder = _avatar_folder(user.uuid)
+    os.makedirs(folder, exist_ok=True)
+    shutil.copyfile(source, os.path.join(folder, "avatar.png"))
+    base = (app.config.get("PUBLIC_BACKEND_URL") or "").rstrip("/")
+    profile._avatar_url = f"{base}/storage/v1/object/public/avatars/{user.uuid}/avatar.png?v=demo"
 
 
 def _company(argv):
@@ -148,6 +169,7 @@ def _trip(user, company, spec, limits, today):
         "status": "confirmed", "flight": flight, "hotel": hotel,
         "estimatedCost": round(fare + nightly * nights, 2),
         "flightStatus": spec["status"], "demo": True,
+        **({"budget": spec["budget"]} if spec.get("budget") else {}),
     })
     db.session.add(trip)
 
@@ -189,6 +211,7 @@ def add(argv):
         profile._notify_trip_updates = False
         profile._notify_weekly_summary = False
         profile._trips_seeded_at = profile._trips_seeded_at or datetime.utcnow()
+        _set_avatar(user, profile, email)
         db.session.commit()
         _clear(user.uuid)
         if spec:
@@ -212,6 +235,9 @@ def remove(_argv):
         UserRole.query.filter_by(_user_id=user.uuid).delete()
         Profile.query.filter_by(_user_id=user.uuid).delete()
         db.session.commit()
+        folder = _avatar_folder(user.uuid)
+        if os.path.isdir(folder) and len(user.uuid) == 36:
+            shutil.rmtree(folder)
         name = user.name
         user.delete()
         print(f"  removed {name}")

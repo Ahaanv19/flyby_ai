@@ -238,6 +238,10 @@ def token():
         return _password_grant()
     if grant_type == "oauth_code":
         return _oauth_code_grant()
+    if grant_type == "mfa_code":
+        return _mfa_code_grant()
+    if grant_type == "mfa_resend":
+        return _mfa_resend_grant()
     return _error(f"Unsupported grant_type '{grant_type}'.", 400, "unsupported_grant_type")
 
 
@@ -254,16 +258,72 @@ def _password_grant():
                         ip_address=_client_ip(), email=email)
         return _error("Invalid login credentials.", 400, "invalid_grant")
 
+    from api.functions import requires_second_step, start_sign_in_challenge
+    if requires_second_step(user):
+        # Right password, but no session until the code checks out.
+        challenge = start_sign_in_challenge(user)
+        if challenge is None:
+            return _error("We couldn't send your verification code. Try again in a minute.", 502, "mfa_unavailable")
+        AuditLog.record(user.uuid, "login_second_step", True, ip_address=_client_ip(), channel=challenge["channel"])
+        return _mfa_required(challenge)
+
+    return _complete_password_sign_in(user, "password")
+
+
+def _mfa_required(challenge):
+    """Sent as an error, so an app without the code step shows a message instead of a broken session."""
+    where = "email" if challenge["channel"] == "email" else "phone"
+    body = {
+        "error": "mfa_required",
+        "error_description": f"Enter the 6-digit code we sent to your {where}.",
+        "msg": f"Enter the 6-digit code we sent to your {where}.",
+        "mfa": challenge,
+    }
+    return jsonify(body), 401
+
+
+def _complete_password_sign_in(user, method):
     _provision_account(user)
     session = _session_payload(user)
     _track_session(user, session["access_token"])
     user.touch_login()
-    AuditLog.record(user.uuid, "login_success", True, ip_address=_client_ip(),
+    AuditLog.record(user.uuid, "login_success", True, ip_address=_client_ip(), method=method,
                     user_agent=request.headers.get("User-Agent", "")[:500])
     notify.signed_in(user, ip_address=_client_ip(), method="password",
                      browser=_detect_browser(request.headers.get("User-Agent", "")))
-
     return jsonify(session), 200
+
+
+def _mfa_code_grant():
+    """The second step of a password sign-in: the challenge plus the code that was sent."""
+    from api.functions import check_sign_in_code, user_for_challenge
+    data = request.get_json(silent=True) or {}
+    user = user_for_challenge(data.get("challenge"))
+    if user is None:
+        return _error("This sign-in expired. Enter your email and password again.", 400, "mfa_expired")
+    outcome = check_sign_in_code(user, data.get("code"))
+    if outcome != "ok":
+        messages = {
+            "expired": "That code expired. Send a new one.",
+            "too_many_attempts": "Too many wrong codes. Send a new one.",
+            "invalid": "That code isn't right. Check it and try again.",
+        }
+        AuditLog.record(user.uuid, "login_failure", False, ip_address=_client_ip(), reason=f"2fa_{outcome}")
+        return _error(messages.get(outcome, "That code didn't work."), 400, f"mfa_{outcome}")
+    return _complete_password_sign_in(user, "password+code")
+
+
+def _mfa_resend_grant():
+    """Send a new sign-in code for the same challenge."""
+    from api.functions import start_sign_in_challenge, user_for_challenge
+    data = request.get_json(silent=True) or {}
+    user = user_for_challenge(data.get("challenge"))
+    if user is None:
+        return _error("This sign-in expired. Enter your email and password again.", 400, "mfa_expired")
+    challenge = start_sign_in_challenge(user)
+    if challenge is None:
+        return _error("We couldn't send a new code. Try again in a minute.", 502, "mfa_unavailable")
+    return jsonify({"mfa": challenge}), 200
 
 
 def _oauth_code_grant():

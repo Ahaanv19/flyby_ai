@@ -81,14 +81,17 @@ def _record(ok, message):
     LAST_STATUS["sent" if ok else "failed"] += 1
 
 
-def _build(settings, to, subject, text, html):
+def _build(settings, to, subject, text, html, reply_to=None):
     message = EmailMessage()
     # A newline in a header would let a value smuggle in headers of its own.
     message["Subject"] = re.sub(r"[\r\n]+", " ", subject).strip()[:200]
     message["From"] = formataddr((settings["from_name"], settings["from_address"]))
     message["To"] = to
-    if settings["reply_to"] and ADDRESS.match(settings["reply_to"]):
-        message["Reply-To"] = settings["reply_to"]
+    # A message from a person (a teammate, a support request) is answered to
+    # that person; everything else to the configured reply address.
+    reply = reply_to if reply_to and ADDRESS.match(reply_to) else settings["reply_to"]
+    if reply and ADDRESS.match(reply):
+        message["Reply-To"] = reply
     message["Date"] = formatdate(localtime=False)
     message["Message-ID"] = make_msgid(domain=settings["from_address"].split("@")[-1])
     # Tells mail clients this is a notification, so it isn't answered with an
@@ -206,7 +209,7 @@ def _undeliverable(address):
             or any(domain.endswith("." + d) for d in _RESERVED_DOMAINS))
 
 
-def _prepare(to, subject, text, html, kind, user_id):
+def _prepare(to, subject, text, html, kind, user_id, reply_to=None):
     to = (to or "").strip()
     if not ADDRESS.match(to):
         return None, "That isn't a valid email address."
@@ -217,7 +220,7 @@ def _prepare(to, subject, text, html, kind, user_id):
         return None, "That address is on a domain reserved for testing; nothing can be delivered there."
     return {
         "settings": settings, "to": to, "kind": kind, "user_id": user_id,
-        "message": _build(settings, to, subject, text, html),
+        "message": _build(settings, to, subject, text, html, reply_to),
     }, None
 
 
@@ -243,10 +246,10 @@ def send(to, subject, text, html=None, *, kind="notification", user_id=None):
         return False
 
 
-def send_now(to, subject, text, html=None, *, kind="test", user_id=None):
+def send_now(to, subject, text, html=None, *, kind="test", user_id=None, reply_to=None):
     """Deliver immediately and say what the mail server answered: ``(ok, problem)``."""
     try:
-        job, problem = _prepare(to, subject, text, html, kind, user_id)
+        job, problem = _prepare(to, subject, text, html, kind, user_id, reply_to)
         if job is None:
             return False, problem
         ok, error = _attempt(job["settings"], job["message"], attempts=1)

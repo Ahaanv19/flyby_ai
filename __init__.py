@@ -280,6 +280,8 @@ app.config['MAIL_REPLY_TO'] = (os.environ.get('MAIL_REPLY_TO') or '').strip() or
 # Where to email when someone asks for a company portal, so it gets verified.
 # Unset, requests still appear on the console's Companies page.
 app.config['PORTAL_REVIEW_EMAIL'] = (os.environ.get('PORTAL_REVIEW_EMAIL') or '').strip() or None
+# Where the Contact support form goes (defaults to MAIL_REPLY_TO, then MAIL_FROM).
+app.config['SUPPORT_EMAIL'] = (os.environ.get('SUPPORT_EMAIL') or '').strip() or None
 
 # ---------------------------------------------------------------------------
 # Duffel — real flight search + booking

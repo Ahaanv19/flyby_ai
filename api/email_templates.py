@@ -200,6 +200,62 @@ def portal_setup(name, google_email, link, *, inviter_name=None, hours=72, conso
     return subject, text, html
 
 
+def _message_paragraphs(message):
+    return "".join(_paragraph(line) for line in message.splitlines() if line.strip())
+
+
+def team_message(sender_name, sender_email, recipient_name, company_name, message, app_url=None):
+    """A teammate wrote to this person from the Team page or a shared trip calendar."""
+    first = _first_name(sender_name)
+    subject = f"{sender_name} sent you a message on {BRAND}"
+    intro = (f"Hi {_first_name(recipient_name)}, {sender_name}"
+             + (f" from {company_name}" if company_name else "") + " sent you this on Flyby:")
+    reply = f"Reply to this email to answer {first} ({sender_email})."
+    text = "\n".join([intro, "", message, "", reply] + ([f"Open Flyby: {app_url}"] if app_url else []))
+    quote = (f'<div style="margin:6px 0 18px;padding:14px 16px;border-left:3px solid {ACCENT};'
+             f'background:{PAPER};border-radius:6px;">{_message_paragraphs(message)}</div>')
+    html = _page(f"A message from {first}", _paragraph(intro) + quote + _paragraph(reply, muted=True)
+                 + (_button("Open Flyby", app_url) if app_url else ""),
+                 footer=f"Sent through {BRAND} by someone in your company.")
+    return subject, text, html
+
+
+def support_request(name, email, account_email, topic, message, page=None):
+    """A person asked Flyby for help, from Settings."""
+    subject = f"Support: {topic or 'Help request'} from {name or email}"
+    rows = [("From", f"{name} <{email}>" if name else email), ("Flyby account", account_email),
+            ("Topic", topic), ("Page", page)]
+    text = "\n".join([f"{label}: {value}" for label, value in rows if value] + ["", message, "",
+                      "Reply to this email to answer them."])
+    html = _page("Support request", _rows(rows) + _message_paragraphs(message)
+                 + _paragraph("Reply to this email to answer them.", muted=True),
+                 footer="Sent from the Contact support form in Flyby.")
+    return subject, text, html
+
+
+def support_received(name, message):
+    """The copy a person gets of what they sent to support."""
+    subject = f"We got your message — {BRAND} support"
+    intro = f"Hi {_first_name(name)}, thanks for writing. We'll reply to this address."
+    text = "\n".join([intro, "", "What you sent:", "", message])
+    html = _page("We got your message", _paragraph(intro) + _paragraph("What you sent:", muted=True)
+                 + _message_paragraphs(message))
+    return subject, text, html
+
+
+def verification_code(name, code, minutes=10):
+    """A two-step verification code, when texting isn't set up."""
+    subject = f"{code} is your {BRAND} verification code"
+    intro = f"Hi {_first_name(name)}, here's your {BRAND} verification code:"
+    expiry = f"It works for {minutes} minutes. If you didn't just try to sign in or turn on two-step verification, change your password."
+    text = "\n".join([intro, "", code, "", expiry])
+    big = (f'<p style="margin:8px 0 18px;font-size:30px;font-weight:700;letter-spacing:6px;color:{INK};'
+           f'font-family:ui-monospace,Menlo,monospace;">{escape(code)}</p>')
+    html = _page("Your verification code", _paragraph(intro) + big + _paragraph(expiry, muted=True),
+                 footer="Security notices like this one are always sent.")
+    return subject, text, html
+
+
 def two_factor_changed(name, enabled, when):
     state = "turned on" if enabled else "turned off"
     subject = f"Two-step verification was {state}"

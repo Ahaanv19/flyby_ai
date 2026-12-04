@@ -20,6 +20,8 @@ nothing is lost in translation, while the columns underneath stay populated for
 the reports and admin console.
 """
 
+from datetime import timedelta
+
 from flask import Blueprint, current_app, g, jsonify, request
 
 from __init__ import db
@@ -395,6 +397,8 @@ def team():
     # are what the planner checks against when the company never set its own.
     policy = TravelPolicy.query.filter_by(_company_id=company_id).first()
     rows = ProfileModel.query.filter_by(_company_id=company_id).all()
+    from model.company import Company
+    company = db.session.get(Company, company_id)
 
     members = []
     for row in rows:
@@ -416,12 +420,23 @@ def team():
             }
             trip_data.update(_team_trip_details(trip, today))
             if viewer_is_admin or row.user_id == g.user_id:
-                trip_data["spend"] = _team_trip_spend(trip)
+                trip_data["spend"] = _team_trip_spend(trip, policy)
                 trip_data["policy"] = _team_trip_policy(trip, policy)
 
         # Derive a team label from the job title (e.g. "Sales Director" -> "Sales").
         title = row.job_title or ""
         team_label = _team_from_title(title)
+
+        # Where they'll be over the next three months, for the teammate calendar.
+        upcoming = (
+            Trip.query
+            .filter_by(_user_id=row.user_id)
+            .filter(Trip._end_date >= today, Trip._start_date <= today + timedelta(days=92))
+            .filter(Trip._status != "cancelled")
+            .order_by(Trip._start_date.asc())
+            .limit(12)
+            .all()
+        )
 
         members.append({
             "id": row.user_id,
@@ -430,10 +445,123 @@ def team():
             "team": team_label,
             "avatar": row.avatar_url,
             "isSelf": row.user_id == g.user_id,
+            "timezone": row._timezone or None,
             "trip": trip_data,
+            "trips": [
+                {"destination": t._destination, "startDate": t._start_date.isoformat(),
+                 "endDate": t._end_date.isoformat()}
+                for t in upcoming if t._destination and t._start_date and t._end_date
+            ],
         })
 
-    return jsonify({"members": members}), 200
+    return jsonify({"members": members, "company": company._name if company else None}), 200
+
+
+@flyby_api.route('/team/<member_id>/message', methods=['POST'])
+@token_required()
+def message_teammate(member_id):
+    """
+    Email a message to someone in the caller's company.
+
+    Teammates' addresses are never shown in Flyby, so the message goes out
+    from Flyby to their account email, with Reply-To set to the sender: they
+    answer by replying, and the conversation carries on in email.
+    """
+    from model.company import Company
+    from model.user import Profile as ProfileModel
+    from api import email_templates as templates
+    from api import mailer
+
+    sender = g.current_user
+    mine = sender.profile
+    if not mine or not mine.company_id:
+        return _fail("Join your company in Flyby to message teammates.", 403)
+    theirs = ProfileModel.query.filter_by(_user_id=member_id).first()
+    if not theirs or theirs.company_id != mine.company_id:
+        return _fail("That person isn't in your company.", 404)
+    if member_id == g.user_id:
+        return _fail("That's you.", 400)
+    data = request.get_json(silent=True) or {}
+    message = str(data.get("message") or "").strip()
+    if not message:
+        return _fail("Write a message first.", 400)
+    if len(message) > 4000:
+        return _fail("Keep it under 4,000 characters.", 400)
+    if not mailer.is_configured():
+        return _fail("Email isn't set up on this Flyby server, so messages can't be sent yet.", 503)
+    if not _message_allowed(g.user_id):
+        return _fail("You've sent a lot of messages in the last hour. Try again later.", 429)
+
+    recipient = User.query.filter_by(_uuid=member_id).first()
+    if recipient is None:
+        return _fail("That person isn't in your company.", 404)
+    company = db.session.get(Company, mine.company_id)
+    sender_name = mine.full_name or sender.name or sender.email
+    subject, text, html = templates.team_message(
+        sender_name, sender.email, theirs.full_name or recipient.name, company._name if company else None,
+        message, (current_app.config.get("APP_URL") or "").rstrip("/") or None)
+    sent, problem = mailer.send_now(recipient.email, subject, text, html, kind="team_message",
+                                    user_id=g.user_id, reply_to=sender.email)
+    if not sent:
+        if problem and "reserved for testing" in problem:
+            problem = "This teammate's account has no email that can receive messages."
+        return _fail(problem or "The message couldn't be sent.", 502)
+    _MESSAGE_LOG.setdefault(g.user_id, []).append(utcnow())
+    return jsonify({"sent": True, "to": theirs.full_name or recipient.name}), 200
+
+
+# Messages each person sent in the last hour (per server process): a cap on
+# using Flyby to send bulk email, not a quota anyone should reach.
+_MESSAGE_LOG = {}
+_MESSAGES_PER_HOUR = 30
+
+
+def _message_allowed(user_id):
+    cutoff = utcnow() - timedelta(hours=1)
+    recent = [moment for moment in _MESSAGE_LOG.get(user_id, []) if moment > cutoff]
+    _MESSAGE_LOG[user_id] = recent
+    return len(recent) < _MESSAGES_PER_HOUR
+
+
+@flyby_api.route('/support', methods=['POST'])
+@token_required()
+def contact_support():
+    """
+    The Contact support form: email it to Flyby's support address, with
+    Reply-To set to the person, and send them a copy.
+    """
+    from api import email_templates as templates
+    from api import mailer
+
+    data = request.get_json(silent=True) or {}
+    name = str(data.get("name") or "").strip()[:120]
+    email = str(data.get("email") or "").strip()[:254]
+    topic = str(data.get("topic") or "").strip()[:120]
+    message = str(data.get("message") or "").strip()
+    page = str(data.get("page") or "").strip()[:200]
+    if not message:
+        return _fail("Write a message first.", 400)
+    if len(message) > 5000:
+        return _fail("Keep it under 5,000 characters.", 400)
+    if email and not mailer.ADDRESS.match(email):
+        return _fail("That email address doesn't look right.", 400)
+    email = email or g.current_user.email
+    support = (current_app.config.get("SUPPORT_EMAIL") or current_app.config.get("MAIL_REPLY_TO")
+               or current_app.config.get("MAIL_FROM") or "").strip()
+    if not mailer.is_configured() or not support:
+        return _fail("Support email isn't set up on this server yet.", 503)
+    if not _message_allowed(g.user_id):
+        return _fail("You've sent a lot of messages in the last hour. Try again later.", 429)
+
+    subject, text, html = templates.support_request(name, email, g.current_user.email, topic, message, page)
+    sent, problem = mailer.send_now(support, subject, text, html, kind="support_request",
+                                    user_id=g.user_id, reply_to=email)
+    if not sent:
+        return _fail(problem or "Your message couldn't be sent.", 502)
+    _MESSAGE_LOG.setdefault(g.user_id, []).append(utcnow())
+    copy = templates.support_received(name or g.current_user.name, message)
+    mailer.send(email, *copy, kind="support_copy", user_id=g.user_id)
+    return jsonify({"sent": True}), 200
 
 
 def _team_trip_details(trip, today):
@@ -478,15 +606,58 @@ def _team_trip_details(trip, today):
     return details
 
 
-def _team_trip_spend(trip):
-    """What has been spent on this trip so far: the expenses filed against it, less any rejected."""
+def _team_trip_spend(trip, policy=None):
+    """
+    What has been spent on this trip so far (the expenses filed against it,
+    less any rejected), by category and line by line, against its budget.
+
+    The budget is the one set on the trip, if any; otherwise the company's
+    per-trip limit from its travel policy (the planner's default when the
+    company never set one).
+    """
     from model.expense import Expense
 
     expenses = (Expense.query.filter_by(_user_id=trip._user_id, _trip_id=trip.client_id)
                 .filter(Expense._status != "rejected").all())
     total = round(sum(float(e._amount or 0) for e in expenses), 2)
-    return {"total": total, "currency": (expenses[0]._currency if expenses else None) or "USD",
-            "count": len(expenses)}
+    categories = {}
+    for e in expenses:
+        categories[e._category or "other"] = categories.get(e._category or "other", 0) + float(e._amount or 0)
+    items = []
+    for e in expenses:
+        data = e._client_data or {}
+        items.append({
+            "merchant": data.get("merchant") or e._description or "Expense",
+            "amount": round(float(e._amount or 0), 2),
+            "category": e._category or "other",
+            "date": str(data.get("date") or (e._created_at.date().isoformat() if e._created_at else "")),
+            "status": e._status,
+            "hasReceipt": bool(data.get("receiptUrl")),
+        })
+    items.sort(key=lambda item: item["date"], reverse=True)
+
+    budget, source = None, None
+    set_on_trip = (trip._client_data or {}).get("budget")
+    try:
+        if set_on_trip is not None and float(set_on_trip) > 0:
+            budget, source = round(float(set_on_trip), 2), "trip"
+    except (TypeError, ValueError):
+        pass
+    if budget is None:
+        limit = policy._approval_required_above if policy else 2500.0
+        if limit:
+            budget, source = round(float(limit), 2), "policy"
+
+    return {
+        "total": total,
+        "currency": (expenses[0]._currency if expenses else None) or "USD",
+        "count": len(expenses),
+        "byCategory": sorted(({"category": k, "amount": round(v, 2)} for k, v in categories.items()),
+                             key=lambda row: row["amount"], reverse=True),
+        "items": items[:25],
+        "budget": budget,
+        "budgetSource": source,
+    }
 
 
 _CABIN_RANK = {"economy": 0, "premium_economy": 1, "premium economy": 1, "business": 2, "first": 3}
