@@ -166,7 +166,7 @@ app.config['IS_PRODUCTION'] = _IS_PRODUCTION
 
 PUBLIC_BACKEND_URL = (
     os.environ.get('PUBLIC_BACKEND_URL')
-    or ('https://hungerheros.opencodingsociety.com' if _IS_PRODUCTION
+    or ('https://api.flybyai.net' if _IS_PRODUCTION
         else 'http://localhost:8659')
 ).rstrip('/')
 # Read by anything that hands Flyby's address to an outside service — e.g. the
