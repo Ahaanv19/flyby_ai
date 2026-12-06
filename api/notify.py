@@ -112,8 +112,10 @@ def portal_setup(user, google_email, link, *, inviter_name=None, hours=72, to=No
     to hear whether it went: returns ``(sent, problem)``.
     """
     try:
+        from api.sso_portal import is_staff_address
         subject, text, html = templates.portal_setup(user.name, google_email, link, inviter_name=inviter_name,
-                                                     hours=hours, console=user.is_admin())
+                                                     hours=hours, console=user.is_admin(),
+                                                     website_password=not is_staff_address(user.email))
         return mailer.send_now(to or user.email, subject, text, html, kind="sso_portal_setup", user_id=user.uuid)
     except Exception as error:  # noqa: BLE001
         logger.warning("Portal setup email not sent: %s", error)

@@ -178,7 +178,7 @@ def password_reset(name, link, minutes=30):
     return subject, text, html
 
 
-def portal_setup(name, google_email, link, *, inviter_name=None, hours=72, console=False):
+def portal_setup(name, google_email, link, *, inviter_name=None, hours=72, console=False, website_password=True):
     """An admin linked a work Google account: choose the portal ID and password for it."""
     subject = f"Set up your {BRAND} sign-in for {google_email}"
     who = (inviter_name or "").strip() or f"A {BRAND} admin"
@@ -188,13 +188,17 @@ def portal_setup(name, google_email, link, *, inviter_name=None, hours=72, conso
                "Choose them now.")
     expiry = (f"This link works for {hours // 24} days and can be used once. If it expires, ask your "
               f"{BRAND} admin to send a new one.")
-    separate = f"Your {BRAND} website password doesn't change."
+    # Only accounts under a personal email have a website password; @flybyai.net ones don't.
+    separate = f"Your {BRAND} website password doesn't change." if website_password else ""
+    google = ("If Google emailed you a temporary password, you can ignore it. You sign in with this "
+              "portal login.")
     ignore = f"If you weren't expecting this, don't use the link, and tell your {BRAND} admin."
-    text = "\n".join([intro, "", explain, "", f"Choose your portal ID and password: {link}", "", expiry,
-                      separate, ignore])
+    text = "\n".join([intro, "", explain, "", f"Choose your portal ID and password: {link}", "", google, "",
+                      expiry] + ([separate] if separate else []) + [ignore])
     html = _page("Choose your portal login",
                  _paragraph(intro) + _paragraph(explain) + _button("Choose my portal ID and password", link)
-                 + _paragraph(expiry, muted=True) + _paragraph(separate, muted=True)
+                 + _paragraph(google) + _paragraph(expiry, muted=True)
+                 + (_paragraph(separate, muted=True) if separate else "")
                  + _paragraph(ignore, muted=True),
                  footer="Security notices like this one are always sent.")
     return subject, text, html
