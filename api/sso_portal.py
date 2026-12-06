@@ -690,7 +690,7 @@ def _page(title, body, nonce=None, status=200):
     html = (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
             f'<meta name="robots" content="noindex"><title>{escape(title)} · Flyby AI</title>'
-            f'<link rel="icon" type="image/png" href="/static/assets/flyby-logo.png">'
+            f'<link rel="icon" type="image/png" href="/static/assets/flyby-icon.png">'
             f'<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
             f'<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;700;800&display=swap">'
             f'<style>{_STYLE}</style></head><body><main><div class="bar"></div><div class="body">'
