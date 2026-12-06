@@ -108,4 +108,5 @@ You only need this to replace the server.
 | The browser warns "connection is not private" | `sudo certbot --nginx -d api.flybyai.net` (or `-d cockpit.flybyai.net`) |
 | Google sign-in shows `redirect_uri_mismatch` | Add `https://api.flybyai.net/auth/google/callback` in Google Cloud → Credentials |
 | Microsoft sign-in shows `AADSTS50011` | Add `https://api.flybyai.net/auth/outlook/callback` in Azure → App registrations → Authentication |
+| Microsoft sign-in breaks after the client secret expires, or you switch to a new Azure app | Make a new client secret (or app) in Azure, then on the Mac run `bash scripts/set_microsoft_app.sh`. It updates the server and the local `.env` files |
 | AWS says Access Denied, or the server stops answering | Check the plan and spend in AWS Settings → Billing |
