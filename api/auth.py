@@ -198,6 +198,12 @@ def signup():
     if invalid:
         return _error(invalid, 400, "validation_failed")
 
+    # Only a Flyby admin creates accounts for @flybyai.net addresses.
+    from api.sso_portal import is_staff_address, staff_signup_message
+    if is_staff_address(email):
+        AuditLog.record("unknown", "signup_refused_staff_address", False, ip_address=_client_ip(), email=email)
+        return _error(staff_signup_message(), 403, "staff_address")
+
     if User.by_email(email):
         return _error("An account with this email already exists.", 409, "user_already_exists")
 
@@ -249,6 +255,12 @@ def _password_grant():
     data = request.get_json(silent=True) or {}
     email = (data.get("email") or data.get("username") or "").strip().lower()
     password = data.get("password") or ""
+
+    # @flybyai.net addresses only sign in through the Flyby team sign-in. The
+    # same answer whether or not the account exists, so nothing is revealed.
+    from api.sso_portal import is_staff_address, staff_password_message
+    if is_staff_address(email):
+        return _error(staff_password_message(), 400, "staff_address")
 
     user = User.by_email(email)
     # One message for both "no such user" and "wrong password" so the response
@@ -457,6 +469,10 @@ def update_user():
     if new_email and new_email != user.email:
         if not EMAIL_PATTERN.match(new_email):
             return _error("Please enter a valid email address.", 400, "validation_failed")
+        from api.sso_portal import domain as staff_domain, is_staff_address
+        if is_staff_address(new_email):
+            return _error(f"Only a Flyby admin can give an account an @{staff_domain()} address.", 403,
+                          "staff_address")
         if User.by_email(new_email):
             return _error("That email is already in use.", 409, "email_exists")
         user.set_uid(new_email)
@@ -502,6 +518,13 @@ def recover():
     redirect_to = data.get("redirect_to") or data.get("redirectTo") or ""
 
     response = {"message": "If that email has an account, a reset link is on its way."}
+
+    # No website password for @flybyai.net addresses: the portal password is
+    # managed at /sso/password.
+    from api.sso_portal import is_staff_address, staff_password_message
+    if is_staff_address(email):
+        return _error(staff_password_message() + " To change your portal password, use "
+                      "“Manage my portal password” on the portal.", 400, "staff_address")
 
     user = User.by_email(email)
     if user:

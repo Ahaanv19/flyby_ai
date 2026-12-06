@@ -59,13 +59,20 @@ These run on their own:
 
 The signing key lives in `instance/sso/` on the server. Never commit it. If the key is ever recreated, upload the new certificate in Google Admin.
 
-**Giving a teammate a portal login.**
+**Adding a new teammate.**
 
-1. They sign up at https://flybyai.net with email and password.
-2. In the console, open Users → their row → **Link**, and enter their @flybyai.net address.
-3. What happens next depends on the email they signed up with:
-   - **A personal email:** they get a setup email and choose their own portal ID and password.
-   - **Their @flybyai.net email:** also click **New password**, then send them the portal ID and password it shows, privately. They can't open their Gmail yet, so the setup email won't reach them.
+1. Create their @flybyai.net account in Google Admin.
+2. In the console, open Users → **Add a teammate**. Enter their name, their @flybyai.net address and, if you have it, a personal email.
+3. Flyby creates their account, links their portal login, puts them in the FlyBy AI team, and sends the setup link to the personal email. With no personal email, the dialog shows the link: send it to them privately. They can't open their Gmail until their portal login works.
+
+**Someone who already has a Flyby account.** Open Users → their row → **Link**, and enter their @flybyai.net address. They get a setup email at their account's email and join the FlyBy AI team. If that email is their @flybyai.net one, also click **New password** and send them the portal ID and password privately.
+
+**How it works for them afterwards.**
+- One portal sign-in a day: after they enter their portal ID and password, that browser stays signed in to the portal for 12 hours, so Gmail, Google Calendar and the console don't ask again. Signing out of Google, signing out of the console, or changing the portal password ends it.
+- On flybyai.net, **Flyby team? Sign in with your @flybyai.net account** takes them in through the portal and connects their Google Calendar.
+- Anyone who signs in through the portal, or with an @flybyai.net Google account, joins the FlyBy AI team as a member, unless they're already in a company. Nobody's existing role is changed.
+
+**@flybyai.net addresses are admin-only.** Only an admin can create a Flyby account for one (Add a teammate, Link, or `sso_admin.py`). They sign in only with the team option on the sign-in page. The website refuses them everywhere else: email sign-up, password sign-in, password reset, changing an account's email to one, the regular Google and Microsoft buttons, and connecting one from Settings. Someone an admin hasn't added gets "ask your admin to add you". Customers' accounts work as before.
 
 **Locked out of the console.** Run `docker exec -it flyby-backend python /sso_admin.py reset <flyby-account-email>` in Cockpit.
 

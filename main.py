@@ -286,8 +286,11 @@ def account():
 
 @app.route('/logout')
 def logout():
+    from api.sso_portal import forget
     logout_user()
-    return redirect(url_for('index'))
+    # Also end the portal's "signed in today" on this browser, or the console
+    # would sign straight back in.
+    return forget(redirect(url_for('index')))
 
 
 @app.errorhandler(404)  # catch for URL not found
@@ -361,10 +364,12 @@ def utable():
 
     # Sign-in portal logins for @flybyai.net Google accounts, by Flyby account.
     sso = {row._user_id: row.read() for row in SsoAccount.query.all()}
-    from api.sso_portal import _base_url, _setting, domain as sso_domain, idp_entity_id
+    from api.sso_portal import _base_url, _setting, domain as sso_domain, idp_entity_id, staff_team
+    team = staff_team()
     return render_template("utable.html", user_data=users, activity=activity,
                            stats=_system_stats(), sso=sso, sso_domain=sso_domain(),
-                           sso_base=_base_url(), sso_entity=idp_entity_id(), sso_acs=_setting("SSO_ACS_URL"))
+                           sso_base=_base_url(), sso_entity=idp_entity_id(), sso_acs=_setting("SSO_ACS_URL"),
+                           staff_team=team._name if team else None)
 
 
 def _company_name(user):
@@ -518,7 +523,7 @@ def sso_link(user_id):
     a one-time link to choose their own portal ID and password; if that email
     can't be sent, the link comes back here for the admin to pass on.
     """
-    from api.sso_portal import PortalError, invite_account, unlink_account
+    from api.sso_portal import PortalError, invite_account, join_staff_team, unlink_account
     if not _same_origin():
         return jsonify({'error': 'Request refused.'}), 403
     user = User.query.get(user_id)
@@ -539,7 +544,71 @@ def sso_link(user_id):
         return jsonify({'error': str(error)}), 400
     AuditLog.record(current_user.uuid, "sso_portal_linked", True, target_id=user.uuid,
                     google_email=account._google_email, setup="email")
-    return jsonify(_send_portal_setup(user, account)), 201
+    # A portal login makes them Flyby staff: into the staff team, unless they're in a company already.
+    joined = join_staff_team(user)
+    result = _send_portal_setup(user, account)
+    result['team'] = joined._name if joined else None
+    return jsonify(result), 201
+
+
+@app.route('/users/sso/new', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def sso_new_teammate():
+    """
+    Add a teammate in one step: create their Flyby account under their
+    @flybyai.net address, link that address to a portal login, put them in the
+    staff team, and send them the link to choose their portal ID and password.
+
+    Their @flybyai.net inbox can't be opened until the portal login works, so
+    the link goes to the personal email given here; with none, it comes back
+    for the admin to pass on privately.
+    """
+    import secrets as _secrets
+    from api.auth import EMAIL_PATTERN, _provision_account
+    from api.sso_portal import PortalError, invite_account, join_staff_team, valid_google_email
+    if not _same_origin():
+        return jsonify({'error': 'Request refused.'}), 403
+    data = request.get_json(silent=True) or {}
+    name = (data.get('name') or '').strip()[:120]
+    google_email = valid_google_email(data.get('googleEmail'))
+    send_to = (data.get('sendTo') or '').strip().lower()
+    from api.sso_portal import domain as sso_domain
+    if not name:
+        return jsonify({'error': 'Enter their name.'}), 400
+    if not google_email:
+        return jsonify({'error': f'Enter their @{sso_domain()} address.'}), 400
+    if send_to and not EMAIL_PATTERN.match(send_to):
+        return jsonify({'error': 'The personal email isn\'t a valid address.'}), 400
+    if send_to == google_email:
+        send_to = ''
+    if SsoAccount.by_google_email(google_email):
+        return jsonify({'error': f'{google_email} already has a portal login.'}), 409
+    if User.by_email(google_email) or User.query.filter(db.func.lower(User._email) == google_email).first():
+        return jsonify({'error': f'There\'s already a Flyby account for {google_email}. Use Link on its row.'}), 409
+
+    user = User(name=name, uid=google_email, password=_secrets.token_urlsafe(32), role="User",
+                email=google_email).create()
+    if user is None:
+        return jsonify({'error': "Couldn't create the account. Try again."}), 500
+    _provision_account(user)
+    try:
+        account = invite_account(user, google_email, admin_uuid=current_user.uuid)
+    except PortalError as error:
+        return jsonify({'error': str(error)}), 400
+    joined = join_staff_team(user)
+    AuditLog.record(current_user.uuid, "sso_portal_teammate_added", True, target_id=user.uuid,
+                    google_email=google_email, team=joined._name if joined else None)
+    if send_to:
+        result = _send_portal_setup(user, account, send_to=send_to)
+    else:
+        from api.sso_portal import SETUP_HOURS, setup_link
+        result = {'googleEmail': google_email, 'sentTo': None, 'hours': SETUP_HOURS, 'emailed': False,
+                  'message': 'Teammate added', 'problem': 'No personal email was given.',
+                  'setupLink': setup_link(account)}
+    result['team'] = joined._name if joined else None
+    return jsonify(result), 201
 
 
 @app.route('/users/sso/<int:user_id>/invite', methods=['POST'])
@@ -562,16 +631,17 @@ def sso_resend_setup(user_id):
     return jsonify(_send_portal_setup(user, account)), 200
 
 
-def _send_portal_setup(user, account):
+def _send_portal_setup(user, account, send_to=None):
     """Email the setup link; what the console shows either way. The link is only returned if the email failed."""
     from api import notify
     from api.sso_portal import SETUP_HOURS, setup_link
     link = setup_link(account)
+    to = send_to or user.email
     sent, problem = notify.portal_setup(user, account._google_email, link,
-                                        inviter_name=current_user.name, hours=SETUP_HOURS)
-    result = {'googleEmail': account._google_email, 'sentTo': user.email, 'hours': SETUP_HOURS, 'emailed': sent}
+                                        inviter_name=current_user.name, hours=SETUP_HOURS, to=to)
+    result = {'googleEmail': account._google_email, 'sentTo': to, 'hours': SETUP_HOURS, 'emailed': sent}
     if sent:
-        result['message'] = f'Setup email sent to {user.email}'
+        result['message'] = f'Setup email sent to {to}'
     else:
         result.update(message="The setup email couldn't be sent", problem=problem, setupLink=link)
     return result

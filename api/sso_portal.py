@@ -34,6 +34,18 @@ without SSO_ACS_URL.
 Safety: responses only go to Google's ACS URL for this domain, are signed with
 RSA-SHA256, and are valid for five minutes. Five wrong passwords lock an
 account for 15 minutes, and attempts are rate-limited per address.
+
+Signing in once a day: a correct portal ID and password also leave a signed,
+HttpOnly cookie (``flyby_portal``, path /sso) on that browser for 12 hours, so
+Google and the console stop asking again in that time. It carries a fingerprint
+of the password hash, so changing or resetting the password, or unlinking,
+ends it everywhere. Google asking for a fresh sign-in (ForceAuthn), a locked
+account, or signing out of Google (``/sso/logout``) always brings back the form.
+Portal IDs and passwords themselves work exactly as before.
+
+The staff team: anyone who signs in through the portal (or with an
+@flybyai.net Google account) joins the domain's company portal on Flyby as a
+member, unless they're already in a company. See ``join_staff_team``.
 """
 
 import base64
@@ -70,6 +82,8 @@ MAX_FAILURES = 5
 LOCK_MINUTES = 15
 MIN_PASSWORD = 12
 SETUP_HOURS = 72                   # how long an emailed setup link works
+REMEMBER_HOURS = 12                # how long a browser stays signed in to the portal
+REMEMBER_COOKIE = "flyby_portal"
 _CHOSEN_ID = re.compile(r"^[A-Z0-9][A-Z0-9._\-]{3,31}$")
 _ID = re.compile(r"^[A-Za-z_][\w.\-]{0,255}$")
 
@@ -205,6 +219,37 @@ def new_password():
 def valid_google_email(email):
     email = (email or "").strip().lower()
     return email if re.fullmatch(r"[a-z0-9._%+\-]+@" + re.escape(domain()), email) else None
+
+
+# ---------------------------------------------------------------------------
+# @flybyai.net addresses are admin-only
+# ---------------------------------------------------------------------------
+# Only a Flyby admin creates a Flyby account for an @flybyai.net address (the
+# console's Add a teammate or Link, or sso_admin.py), and those addresses sign
+# in only with "Flyby team? Sign in with your @flybyai.net account". The
+# website's own sign-up, password sign-in, password reset, email change and the
+# regular Google/Microsoft buttons all refuse them (api/auth.py,
+# api/oauth_login.py). Accounts with any other address are unaffected.
+
+def is_staff_address(email):
+    """True for an address at the portal's Workspace domain (subdomains too)."""
+    email = (email or "").strip().lower()
+    host = email.rpartition("@")[2]
+    return bool(host) and "@" in email and (host == domain() or host.endswith("." + domain()))
+
+
+def team_sign_in_label():
+    return f"“Flyby team? Sign in with your @{domain()} account”"
+
+
+def staff_signup_message():
+    return (f"Flyby accounts for @{domain()} addresses are created by a Flyby admin. If you've been added, use "
+            f"{team_sign_in_label()} on the sign-in page. If not, ask your admin to add you.")
+
+
+def staff_password_message():
+    return (f"@{domain()} accounts don't sign in with a password here. Use {team_sign_in_label()} "
+            "on the sign-in page.")
 
 
 def _linkable_email(user, google_email):
@@ -371,6 +416,124 @@ def _check_credentials(portal_id, password):
     return account
 
 
+def _signed_in(account, user, *, remembered=False):
+    """Record a successful portal sign-in, and put a staff account in the staff team."""
+    if not remembered:
+        account._failed_attempts = 0
+        account._locked_until = None
+    account._last_login_at = utcnow()
+    db.session.commit()
+    join_staff_team(user)
+
+
+# ---------------------------------------------------------------------------
+# Signing in once a day (the portal remembers this browser)
+# ---------------------------------------------------------------------------
+
+def _remember_serializer():
+    return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt="flyby-sso-remember")
+
+
+def _secure_cookie():
+    """Mark the cookie Secure whenever the browser is on https (always, in production)."""
+    if request.is_secure or request.headers.get("X-Forwarded-Proto", "").lower() == "https":
+        return True
+    public = urlparse(_setting("PUBLIC_BACKEND_URL"))
+    return public.scheme == "https" and bool(public.netloc) and request.host == public.netloc
+
+
+def remember(response, account):
+    """After a correct portal ID and password: this browser stays signed in for REMEMBER_HOURS."""
+    token = _remember_serializer().dumps({"a": account.id, "h": _fingerprint(account)})
+    response.set_cookie(REMEMBER_COOKIE, token, max_age=REMEMBER_HOURS * 3600, httponly=True,
+                        secure=_secure_cookie(), samesite="Lax", path="/sso")
+    return response
+
+
+def forget(response):
+    """Sign this browser out of the portal."""
+    response.delete_cookie(REMEMBER_COOKIE, path="/sso", httponly=True, secure=_secure_cookie(), samesite="Lax")
+    return response
+
+
+def remembered_account():
+    """
+    The portal login this browser signed in with in the last REMEMBER_HOURS, or
+    None. Ends early if the password changed (or was reset), the login was
+    unlinked or is waiting for setup, or the account is locked.
+    """
+    token = request.cookies.get(REMEMBER_COOKIE)
+    if not token:
+        return None
+    try:
+        data = _remember_serializer().loads(token, max_age=REMEMBER_HOURS * 3600)
+    except BadSignature:  # includes expired
+        return None
+    account = db.session.get(SsoAccount, data.get("a")) if isinstance(data, dict) else None
+    if account is None or account._setup_pending:
+        return None
+    if not secrets.compare_digest(str(data.get("h") or ""), _fingerprint(account)):
+        return None
+    if account._locked_until and account._locked_until > utcnow():
+        return None
+    return account
+
+
+# ---------------------------------------------------------------------------
+# The staff team (the domain's company portal on Flyby)
+# ---------------------------------------------------------------------------
+
+def staff_team():
+    """
+    The company everyone with an @<domain> account belongs to: the one named in
+    SSO_TEAM if set, else the active, verified company portal for the domain.
+    """
+    from model.company import Company
+    query = Company.query.filter_by(_status="active")
+    name = _setting("SSO_TEAM")
+    if name:
+        query = query.filter(db.func.lower(Company._name) == name.lower())
+    else:
+        # Verified portals have a join code; old auto-made domain workspaces don't.
+        query = query.filter(db.func.lower(Company._domain) == domain(), Company._join_code.isnot(None))
+    return query.order_by(Company._created_at).first()
+
+
+def join_staff_team(user):
+    """
+    Put a Flyby staff account in the staff team as a member, the way joining
+    with the code would. Someone already in a company (this one or another)
+    is left exactly as they are, role included. Never stops a sign-in: returns
+    the company joined, or None.
+    """
+    if user is None:
+        return None
+    try:
+        company = staff_team()
+        if company is None:
+            return None
+        profile = user.ensure_profile()
+        if profile.company_id:
+            return None
+        from api.company_api import _set_membership
+        from model.company import TravelPolicy
+        _set_membership(profile, company, "member")
+        db.session.commit()
+        TravelPolicy.for_company(company.id)
+        AuditLog.record(user.uuid, "company_joined", True, target_type="company", target_id=company.id,
+                        method="staff_sign_in")
+    except Exception as error:  # noqa: BLE001
+        db.session.rollback()
+        current_app.logger.warning("Couldn't add %s to the staff team: %s", getattr(user, "uuid", "?"), error)
+        return None
+    try:
+        from api import notify
+        notify.member_joined(company, user)
+    except Exception:  # noqa: BLE001
+        pass
+    return company
+
+
 # ---------------------------------------------------------------------------
 # SAML
 # ---------------------------------------------------------------------------
@@ -409,6 +572,10 @@ def parse_authn_request(encoded, deflated):
         "id": request_id,
         "acs": (root.get("AssertionConsumerServiceURL") or "").strip(),
         "issuer": (root.findtext(f"{{{SAML}}}Issuer") or "").strip(),
+        # Google wants the password typed again, whatever this browser remembers.
+        "force": (root.get("ForceAuthn") or "").strip().lower() in ("true", "1"),
+        # The account Google asked about, when it says.
+        "subject": (root.findtext(f"{{{SAML}}}Subject/{{{SAML}}}NameID") or "").strip().lower(),
     }
 
 
@@ -612,11 +779,12 @@ def _error_page(message, status=400):
     return _page("Can't sign in", body, status=status)
 
 
-def _post_to_google(acs, saml_response, relay_state):
+def _post_to_google(acs, saml_response, relay_state, as_email=None):
     nonce = secrets.token_urlsafe(16)
     relay = (f'<input type="hidden" name="RelayState" value="{escape(relay_state, quote=True)}">'
              if relay_state else "")
-    body = ("<h2>Signing you in to Google…</h2><p>One moment.</p>"
+    who = f"<p>You're already signed in to the portal as <strong>{escape(as_email)}</strong>.</p>" if as_email else ""
+    body = (f"<h2>Signing you in to Google…</h2>{who}<p>One moment.</p>"
             f'<form id="to-google" method="post" action="{escape(acs, quote=True)}">'
             f'<input type="hidden" name="SAMLResponse" value="{escape(saml_response, quote=True)}">{relay}'
             '<noscript><div class="actions"><button type="submit">Continue to Google</button></div></noscript></form>'
@@ -667,8 +835,22 @@ def saml_sign_in():
         return _error_page("This sign-in request isn't from Google for "
                            f"{domain()}, or the portal isn't set up for it yet.")
     relay_state = (values.get("RelayState") or "")[:1024]
-    token = _serializer().dumps({"rid": saml_request["id"], "acs": saml_request["acs"],
-                                 "aud": audience, "rs": relay_state})
+    context = {"rid": saml_request["id"], "acs": saml_request["acs"], "aud": audience, "rs": relay_state}
+    token = _serializer().dumps(context)
+
+    # Signed in on this browser in the last 12 hours: straight back to Google.
+    account = None if saml_request["force"] else remembered_account()
+    if account and saml_request["subject"] and saml_request["subject"] != (account._google_email or "").lower():
+        account = None  # Google is asking about a different person
+    if account:
+        from model.user import User
+        user = User.by_uuid(account._user_id)
+        if user is not None:
+            _signed_in(account, user, remembered=True)
+            saml_response = build_response(context, account._google_email)
+            AuditLog.record(user.uuid, "sso_portal_sign_in", True, ip_address=_client_ip(),
+                            google_email=account._google_email, remembered=True)
+            return _post_to_google(context["acs"], saml_response, relay_state, as_email=account._google_email)
     return _login_page(token)
 
 
@@ -713,14 +895,11 @@ def saml_login():
     user = User.by_uuid(account._user_id)
     if user is None:
         return _login_page(token, "This portal login isn't linked to a Flyby account anymore. Ask your admin.", 403)
-    account._failed_attempts = 0
-    account._locked_until = None
-    account._last_login_at = utcnow()
-    db.session.commit()
+    _signed_in(account, user)
     saml_response = build_response(context, account._google_email)
     AuditLog.record(user.uuid, "sso_portal_sign_in", True, ip_address=_client_ip(),
                     google_email=account._google_email)
-    return _post_to_google(context["acs"], saml_response, context.get("rs") or "")
+    return remember(_post_to_google(context["acs"], saml_response, context.get("rs") or ""), account)
 
 
 # ---------------------------------------------------------------------------
@@ -758,9 +937,25 @@ def _console_page(error=None, status=200, missing=(), portal_id="", next_page=""
 @sso_portal.route("/console", methods=["GET"])
 def console_sign_in():
     """The portal sign-in page, for the operations console."""
+    from flask import redirect, url_for
+    from flask_login import login_user
+
     if not _https_ok():
         return _error_page("This page only works over a secure (https) connection.")
-    return _console_page(next_page=request.args.get("next", ""))
+    next_page = _safe_next(request.args.get("next", ""))
+    # Signed in to the portal on this browser today: no second password.
+    account = remembered_account()
+    if account:
+        from model.user import User
+        user = User.by_uuid(account._user_id)
+        if user is not None and user.is_admin():
+            _signed_in(account, user, remembered=True)
+            login_user(user)
+            user.touch_login()
+            AuditLog.record(user.uuid, "console_login", True, ip_address=_client_ip(), method="sso_portal",
+                            remembered=True)
+            return redirect(next_page or url_for("index"))
+    return _console_page(next_page=next_page)
 
 
 @sso_portal.route("/console/login", methods=["POST"])
@@ -796,14 +991,11 @@ def console_login():
                         reason="not_admin")
         return _console_page("Only Flyby admins can open the console. Your portal login still works for Google.",
                              403, next_page=next_page)
-    account._failed_attempts = 0
-    account._locked_until = None
-    account._last_login_at = utcnow()
-    db.session.commit()
+    _signed_in(account, user)
     login_user(user)
     user.touch_login()
     AuditLog.record(user.uuid, "console_login", True, ip_address=_client_ip(), method="sso_portal")
-    return redirect(next_page or url_for("index"))
+    return remember(redirect(next_page or url_for("index")), account)
 
 
 @sso_portal.route("/password", methods=["GET", "POST"])
@@ -923,10 +1115,11 @@ def setup_login():
 
 @sso_portal.route("/logout", methods=["GET"])
 def signed_out():
-    """Google's Sign-out page URL."""
-    return _page("Signed out", "<h2>You're signed out</h2><p>You've signed out of your Google account. "
-                               "Sign in again from any Google page.</p>"
-                               '<div class="links"><a href="https://accounts.google.com/">Go to Google sign-in</a></div>')
+    """Google's Sign-out page URL. Also signs this browser out of the portal."""
+    return forget(_page("Signed out", "<h2>You're signed out</h2><p>You've signed out of your Google account "
+                                      "and the Flyby portal on this browser. Sign in again from any Google page.</p>"
+                                      '<div class="links"><a href="https://accounts.google.com/">'
+                                      'Go to Google sign-in</a></div>'))
 
 
 @sso_portal.route("/metadata", methods=["GET"])

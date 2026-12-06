@@ -3,6 +3,9 @@ Flyby AI — sign in with Google or Microsoft.
 
     GET  /auth/v1/authorize?provider=google|microsoft&flow=app|console
          Start signing in. Redirects to the provider's account chooser.
+         ``&staff=1`` (Google, app): Flyby team sign-in. Google offers only
+         accounts of the portal's Workspace domain (@flybyai.net), and the
+         sign-in is refused if Google says the account isn't one of them.
     POST /auth/v1/authorize          (signed in to the app)
          Same, but to connect the provider to the current account.
     POST /auth/v1/token?grant_type=oauth_code
@@ -39,6 +42,14 @@ Security, in order of what can go wrong:
 * **The session itself.** The app never receives tokens in a URL. It gets a
   one-time code, valid for two minutes, which it trades for the same session a
   password sign-in returns.
+
+A Google account of the portal's Workspace domain (Google's ``hd`` claim, which
+only that Workspace can hold) also joins the Flyby staff team on sign-in, unless
+the account is already in a company (``api.sso_portal.join_staff_team``).
+
+@flybyai.net accounts are admin-only (``_check_staff_rules``): they sign in only
+with team sign-in, only to an account an admin set up, never create one, and
+can't be connected from Settings. The regular buttons refuse them.
 """
 
 import base64
@@ -151,7 +162,12 @@ def _secure_request():
 # Start
 # ---------------------------------------------------------------------------
 
-def _authorize_redirect(provider_name, flow, link_user_uuid=None, return_to=None):
+def _staff_domain():
+    from api.sso_portal import domain
+    return domain()
+
+
+def _authorize_redirect(provider_name, flow, link_user_uuid=None, return_to=None, staff=False):
     """
     Build the redirect to the provider, and the cookie that binds it to this browser.
 
@@ -168,9 +184,10 @@ def _authorize_redirect(provider_name, flow, link_user_uuid=None, return_to=None
     # linking a sign-in method from Settings (that is about how to sign in, not
     # which calendar to read), and not for the admin console.
     with_calendar = flow == "app" and not link_user_uuid
+    staff = bool(staff) and provider_name == "google" and flow == "app" and not link_user_uuid
     state = STATE_PREFIX + _serializer().dumps(
         {"p": provider_name, "f": flow, "n": nonce, "l": link_user_uuid, "c": with_calendar,
-         "r": app_base(return_to) if flow == "app" else None},
+         "r": app_base(return_to) if flow == "app" else None, "s": staff},
         salt="oauth-login-state")
     scope = provider["scope"]
     if with_calendar:
@@ -190,6 +207,10 @@ def _authorize_redirect(provider_name, flow, link_user_uuid=None, return_to=None
         # Google only hands out a refresh token — what keeps the calendar
         # readable after the first hour — when it shows the consent screen.
         params.update(access_type="offline", prompt="consent select_account", include_granted_scopes="true")
+    if staff:
+        # Google lists only the Workspace's accounts. Only a hint: the callback
+        # checks what Google actually signed in.
+        params["hd"] = _staff_domain()
     return f"{provider['authorize_url']}?{urlencode(params)}", nonce
 
 
@@ -217,8 +238,9 @@ def authorize():
             return redirect(url_for("login"))
         link_user = current_user.uuid
     return_to = request.args.get("return_to")
+    staff = request.args.get("staff") == "1"
     try:
-        url, nonce = _authorize_redirect(provider_name, flow, link_user, return_to)
+        url, nonce = _authorize_redirect(provider_name, flow, link_user, return_to, staff=staff)
     except SignInError as error:
         return _fail(flow, str(error), app_base(return_to))
     return _with_nonce_cookie(redirect(url), nonce)
@@ -295,7 +317,15 @@ def complete_login():
 
         claims, tokens = _exchange_code(provider, request.args.get("code", ""), payload["n"])
         person = _person_from_claims(provider_name, claims, provider)
+        staff_domain = _staff_domain()
+        if payload.get("s") and person.get("workspace") != staff_domain:
+            raise SignInError(f"That isn't an @{staff_domain} account. For any other Google account, "
+                              "use Continue with Google.")
+        _check_staff_rules(provider_name, person, payload, staff_domain)
         user, outcome = _resolve_user(provider_name, person, payload.get("l"))
+        if provider_name == "google" and person.get("email_trusted") and person.get("workspace") == staff_domain:
+            from api.sso_portal import join_staff_team
+            join_staff_team(user)
         calendar = _calendar_from(provider_name, tokens, person) if payload.get("c") else None
     except SignInError as error:
         AuditLog.record("unknown", "oauth_login_failure", False, reason=str(error)[:200])
@@ -350,6 +380,28 @@ def _exchange_code(provider, code, nonce):
     return claims, tokens
 
 
+def _check_staff_rules(provider_name, person, payload, staff_domain):
+    """
+    @flybyai.net accounts only sign in through Flyby team sign-in, and only to
+    a Flyby account an admin already set up for them (a portal login linked in
+    the console). They never create an account or get connected from Settings.
+    """
+    from api.sso_portal import is_staff_address, linked_user, team_sign_in_label
+    email = person.get("email") or ""
+    staff_account = is_staff_address(email) or (
+        provider_name == "google" and person.get("workspace") == staff_domain)
+    if not staff_account:
+        return
+    if payload.get("l"):
+        raise SignInError(f"@{staff_domain} accounts can't be connected here. They sign in only with "
+                          f"{team_sign_in_label()} on the sign-in page.")
+    if not payload.get("s"):
+        raise SignInError(f"For an @{staff_domain} account, use {team_sign_in_label()} on the sign-in page.")
+    if not (email and person.get("email_trusted") and linked_user(email) is not None):
+        raise SignInError(f"There's no Flyby account for {email or 'this account'} yet. A Flyby admin creates "
+                          f"accounts for @{staff_domain} addresses: ask your admin to add you.")
+
+
 def _calendar_from(provider_name, tokens, person):
     """
     The calendar connection a sign-in granted, or None.
@@ -389,6 +441,8 @@ def _person_from_claims(provider_name, claims, provider):
             "email": email if EMAIL_PATTERN.match(email) else None,
             "email_trusted": bool(claims.get("email_verified")),
             "name": claims.get("name") or "",
+            # The Google Workspace the account belongs to (none for gmail.com).
+            "workspace": (claims.get("hd") or "").strip().lower() or None,
         }
     # Microsoft: the sign-in name. Microsoft only allows it on a domain the
     # organisation has verified (or the person's own Microsoft account), unlike
@@ -550,4 +604,7 @@ def identities():
 @oauth_login_api.route("/providers", methods=["GET"])
 def providers():
     """Which sign-in buttons to show. Public: the sign-in page needs it."""
-    return jsonify({"providers": available_providers()}), 200
+    available = available_providers()
+    # Flyby team sign-in rides on Google sign-in.
+    staff = {"domain": _staff_domain()} if "google" in available else None
+    return jsonify({"providers": available, "staff": staff}), 200

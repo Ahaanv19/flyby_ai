@@ -13,6 +13,11 @@
   a one-time link to choose their own portal ID and password; if the email
   can't be sent, the dialog shows the link to pass on instead. New password
   still generates one, shown once in a dialog and never again.
+
+  "Add a teammate" does it all in one step for someone new: creates their Flyby
+  account under their @flybyai.net address, links the portal login, puts them
+  in the staff team and sends the setup link to their personal email (or shows
+  it, to pass on). Linking an existing account also puts it in the staff team.
 #}
 
 {% block style %}
@@ -99,6 +104,20 @@
   .fly-setup dd { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
   .fly-setup p { color: var(--fly-muted); font-size: .85rem; margin: .8rem 0 0; }
 
+  .fly-add { margin-bottom: 1.2rem; padding: 1rem 1.2rem; }
+  .fly-add h2 { font-size: 1rem; font-weight: 700; margin: 0 0 .2rem; }
+  .fly-add > p { color: var(--fly-muted); font-size: .85rem; margin: 0 0 .8rem; }
+  .fly-add form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; gap: .5rem; align-items: end; }
+  .fly-add label { display: grid; gap: .3rem; font-size: .74rem; font-weight: 700; color: var(--fly-muted);
+    text-transform: uppercase; letter-spacing: .05em; }
+  .fly-add input {
+    padding: .5rem .65rem; border-radius: 8px; font: inherit; font-size: .86rem; text-transform: none; letter-spacing: 0;
+    color: var(--fly-text); background: rgba(255, 255, 255, .04); border: 1px solid var(--fly-border);
+  }
+  .fly-add input:focus { outline: 2px solid var(--fly-cta); outline-offset: 1px; }
+  .fly-add .fly-act { padding: .55rem .9rem; }
+  @media (max-width: 860px) { .fly-add form { grid-template-columns: 1fr; } }
+
   dialog.fly-creds {
     border: 1px solid var(--fly-border-strong); border-radius: 16px; padding: 1.4rem 1.5rem; max-width: 460px; width: calc(100vw - 32px);
     color: var(--fly-text); background: #111a2e; box-shadow: 0 30px 60px -30px rgba(0, 0, 0, .9);
@@ -143,6 +162,19 @@
     <p>Google Admin → Security → Authentication → SSO with third-party IdP → add a SAML profile with the values above,
        then assign it to a test group first. Super admins always keep Google's own sign-in.</p>
   </details>
+
+  <section class="fly-panel fly-add" aria-labelledby="fly-add-title">
+    <h2 id="fly-add-title">Add a teammate</h2>
+    <p>Make their @{{ sso_domain }} Google account in Google Admin first. This creates their Flyby account, links their
+       portal login{% if staff_team %}, puts them in {{ staff_team }}{% endif %} and sends them the link to choose their
+       portal ID and password. After that, one portal sign-in gets them into Gmail and Flyby.</p>
+    <form onsubmit="return ssoAddTeammate(event)">
+      <label>Name<input name="teammateName" autocomplete="off" required></label>
+      <label>@{{ sso_domain }} address<input type="email" name="googleEmail" placeholder="name@{{ sso_domain }}" autocomplete="off" required></label>
+      <label>Personal email, for the setup link<input type="email" name="sendTo" placeholder="Optional" autocomplete="off"></label>
+      <button class="fly-act" type="submit">Add teammate</button>
+    </form>
+  </section>
 
   <div class="fly-panel fly-table-wrap">
     <table class="fly-table">
@@ -357,10 +389,15 @@
   function showInvite(body, name) {
     const days = Math.round((body.hours || 72) / 24);
     const failed = !body.emailed;
-    document.getElementById('fly-invite-title').textContent = failed ? "Linked, but the email didn't send" : 'Setup email sent';
-    document.getElementById('fly-invite-note').textContent = failed
+    const notSent = failed && !body.sentTo;  // added without a personal email: nothing was meant to go
+    const team = body.team ? ` They're now in ${body.team}.` : '';
+    document.getElementById('fly-invite-title').textContent = notSent ? 'Teammate added'
+      : failed ? "Linked, but the email didn't send" : 'Setup email sent';
+    document.getElementById('fly-invite-note').textContent = (notSent
+      ? `Send ${name} this link yourself, privately, to choose their own portal ID and password.`
+      : failed
       ? `${body.problem || 'The mail server refused it.'} Send ${name} this link yourself, privately.`
-      : `${name} gets a link to choose their own portal ID and password.`;
+      : `${name} gets a link to choose their own portal ID and password.`) + team;
     document.getElementById('invite-email').textContent = body.googleEmail;
     document.getElementById('invite-to').textContent = body.sentTo || 'No email on this account';
     document.getElementById('invite-failed').hidden = !failed;
@@ -385,6 +422,20 @@
       body: JSON.stringify({ googleEmail: form.googleEmail.value.trim() }),
     });
     button.disabled = false; button.textContent = 'Link';
+    if (body) showInvite(body, name);
+    return false;
+  }
+  async function ssoAddTeammate(event) {
+    event.preventDefault();
+    const form = event.target;
+    const button = form.querySelector('button');
+    const name = form.teammateName.value.trim();
+    button.disabled = true; button.textContent = 'Adding…';
+    const body = await ssoRequest('/users/sso/new', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, googleEmail: form.googleEmail.value.trim(), sendTo: form.sendTo.value.trim() }),
+    });
+    button.disabled = false; button.textContent = 'Add teammate';
     if (body) showInvite(body, name);
     return false;
   }
