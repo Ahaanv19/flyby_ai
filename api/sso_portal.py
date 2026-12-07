@@ -649,8 +649,8 @@ main{width:min(540px,100%);margin:0 auto;background:#fff;border:1px solid var(--
 overflow:hidden;box-shadow:0 18px 40px -24px rgba(15,23,42,.35)}
 .bar{height:8px;background:linear-gradient(90deg,var(--navy),var(--cta))}
 .body{padding:40px 54px 24px}
-.logo{position:relative;width:min(300px,72vw);aspect-ratio:1820/400;overflow:hidden;margin:0 0 26px}
-.logo img{position:absolute;width:109%;left:-2.2%;top:-48.75%}
+.logo{width:min(230px,62vw);margin:0 0 26px}
+.logo img{display:block;width:100%;height:auto}
 .inner{padding:0 0 0 6px}
 .service{margin:0 0 26px;font-size:clamp(22px,6vw,28px);line-height:1.25;font-weight:500;color:var(--ink-2);letter-spacing:-.01em}
 .service b{font-weight:800;color:var(--cta)}
@@ -694,7 +694,7 @@ def _page(title, body, nonce=None, status=200):
             f'<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
             f'<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;700;800&display=swap">'
             f'<style>{_STYLE}</style></head><body><main><div class="bar"></div><div class="body">'
-            f'<div class="logo"><img src="/static/assets/flyby-logo.png" alt="Flyby AI"></div><div class="inner">'
+            f'<div class="logo"><img src="/static/assets/flyby-logo.png?v=3" alt="Flyby"></div><div class="inner">'
             f'<h1 class="service"><b>Flyby</b> Authentication Service</h1>{body}'
             f'<p class="copy">Copyright © {year} Flyby AI. All rights reserved.</p>'
             f'</div></div></main></body></html>')
