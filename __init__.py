@@ -328,6 +328,26 @@ app.config['ROUTESTACK_API_SECRET'] = os.environ.get('ROUTESTACK_API_SECRET') or
 # every flight on Duffel. See api/routestack_flights.py.
 app.config['ROUTESTACK_FLIGHT_AIRLINES'] = os.environ.get('ROUTESTACK_FLIGHT_AIRLINES')
 
+# Company billing (api/company_billing.py): travelers in a company that Flyby
+# bills by invoice book Duffel flights without a card. Duffel takes the fare
+# from Flyby's Duffel balance, Flyby records it against the company, and Stripe
+# invoices the company. OFF unless COMPANY_BILLING_ENABLED is set; then it also
+# has to be switched on per company in the console (/companies).
+app.config['COMPANY_BILLING_ENABLED'] = (
+    os.environ.get('COMPANY_BILLING_ENABLED', '').lower() in ('1', 'true', 'yes')
+)
+# Stripe: a restricted key (rk_live_… / rk_test_…) with Customers and Invoices
+# write access, and the signing secret of the webhook at
+# /api/billing/stripe/webhook (whsec_…).
+app.config['STRIPE_SECRET_KEY'] = os.environ.get('STRIPE_SECRET_KEY') or None
+app.config['STRIPE_WEBHOOK_SECRET'] = os.environ.get('STRIPE_WEBHOOK_SECRET') or None
+app.config['STRIPE_API_URL'] = (os.environ.get('STRIPE_API_URL') or 'https://api.stripe.com').rstrip('/')
+# Send each company last month's invoice automatically on the 1st. Off: an
+# admin sends invoices from the console.
+app.config['BILLING_AUTO_INVOICE'] = (
+    os.environ.get('BILLING_AUTO_INVOICE', '').lower() in ('1', 'true', 'yes')
+)
+
 # Security hardening: rate limiting, security/CSP headers, audit logging,
 # secure cookies (prod), and weak-secret checks. Safe-by-default — see
 # utils/security.py. Wired last so it can read the config set above.

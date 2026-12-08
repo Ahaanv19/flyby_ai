@@ -6,6 +6,10 @@ Flyby AI — work that runs on its own schedule.
     flight changes   every 30 minutes, asks Duffel whether the airline changed
                      or cancelled an upcoming flight Flyby booked, and emails
                      the traveler once per change ("Flight disruptions").
+    company invoices from the 1st of each month, sends each company Flyby bills
+                     by invoice last month's Stripe invoice, once (only with
+                     COMPANY_BILLING_ENABLED and BILLING_AUTO_INVOICE on; see
+                     api/company_billing.py).
 
 One thread per server process, started by the first request it serves (so the
 dev server's file-watcher process never runs it). Every email is claimed in the
@@ -28,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 WEEKLY_EVERY = 15 * 60
 CHANGES_EVERY = 30 * 60
+BILLING_EVERY = 6 * 60 * 60
 SUMMARY_DAYS_AHEAD = 14
 
 _thread = None
@@ -56,9 +61,11 @@ def _ensure_started(app):
 
 def _loop(app):
     from __init__ import db
-    last = {"weekly": 0.0, "changes": 0.0}
+    from api.company_billing import run_monthly_invoicing
+    last = {"weekly": 0.0, "changes": 0.0, "billing": 0.0}
     jobs = (("weekly", WEEKLY_EVERY, send_weekly_summaries),
-            ("changes", CHANGES_EVERY, check_flight_changes))
+            ("changes", CHANGES_EVERY, check_flight_changes),
+            ("billing", BILLING_EVERY, run_monthly_invoicing))
     time.sleep(30)  # let the server finish starting
     while True:
         for name, every, job in jobs:

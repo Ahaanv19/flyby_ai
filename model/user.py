@@ -646,11 +646,11 @@ def ensureProfileColumns():
 
 def initUsers():
     """
-    Create the users table and seed the local development accounts.
+    Create the users table and the platform admin account.
 
-    Seeds an admin and a demo traveler so the frontend can be signed into
-    immediately after a fresh checkout. Credentials come from the environment
-    (ADMIN_USER / ADMIN_PASSWORD / DEFAULT_USER / DEFAULT_PASSWORD).
+    Only the admin is created (ADMIN_USER / ADMIN_PASSWORD from the environment),
+    so a brand-new server has someone to link a portal login to. There is no
+    demo traveler: Flyby has no sample accounts.
     """
     with app.app_context():
         db.create_all()
@@ -662,13 +662,6 @@ def initUsers():
                 "password": app.config["ADMIN_PASSWORD"],
                 "role": "Admin",
                 "job_title": "Platform Administrator",
-            },
-            {
-                "name": "Demo Traveler",
-                "uid": app.config["DEFAULT_USER"],
-                "password": app.config["DEFAULT_PASSWORD"],
-                "role": "User",
-                "job_title": "Sales Director",
             },
         ]
 

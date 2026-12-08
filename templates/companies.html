@@ -66,6 +66,45 @@
   }
   #fly-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
   #fly-toast.err { border-color: rgba(248, 113, 113, .5); color: #fecaca; }
+
+  /* Company billing */
+  .fly-billing-status { padding: 1rem 1.25rem; margin-bottom: .4rem; }
+  .fly-billing-status h2 { font-size: 1rem; font-weight: 800; margin: 0 0 .55rem; }
+  .fly-chips { display: flex; flex-wrap: wrap; gap: .45rem; }
+  .fly-chip { font-size: .8rem; font-weight: 700; padding: .28rem .6rem; border-radius: 999px;
+              border: 1px solid var(--fly-border); background: rgba(255, 255, 255, .04); }
+  .fly-chip.ok { color: #86efac; border-color: rgba(134, 239, 172, .35); }
+  .fly-chip.warn { color: #fcd34d; border-color: rgba(252, 211, 77, .35); }
+  .fly-billing-status p { color: var(--fly-muted); font-size: .85rem; margin: .6rem 0 0; max-width: 80ch; }
+  details.fly-billing { margin-top: .9rem; border-top: 1px solid var(--fly-border); padding-top: .75rem; }
+  details.fly-billing > summary { cursor: pointer; font-weight: 700; font-size: .9rem; list-style: none;
+                                  display: flex; align-items: center; gap: .5rem; }
+  details.fly-billing > summary::-webkit-details-marker { display: none; }
+  details.fly-billing > summary::before { content: "▸"; color: var(--fly-muted); transition: transform .15s ease; }
+  details.fly-billing[open] > summary::before { transform: rotate(90deg); }
+  .fly-billing-form { display: grid; grid-template-columns: auto minmax(0, 2fr) repeat(2, minmax(0, 1fr)) auto;
+                      gap: .55rem; align-items: end; margin-top: .8rem; }
+  .fly-billing-form label { display: grid; gap: .3rem; font-size: .72rem; font-weight: 700; color: var(--fly-muted);
+                            text-transform: uppercase; letter-spacing: .05em; }
+  .fly-billing-form label.inline { display: flex; align-items: center; gap: .45rem; text-transform: none;
+                                   letter-spacing: 0; font-size: .86rem; color: var(--fly-text); padding-bottom: .5rem; }
+  .fly-billing-form input[type=email], .fly-billing-form input[type=number] {
+    padding: .48rem .6rem; border-radius: 8px; font: inherit; font-size: .86rem; color: var(--fly-text);
+    background: rgba(255, 255, 255, .04); border: 1px solid var(--fly-border); }
+  .fly-billing-form input:focus { outline: 2px solid var(--fly-cta); outline-offset: 1px; }
+  @media (max-width: 860px) { .fly-billing-form { grid-template-columns: 1fr; } }
+  .fly-billing-list { margin-top: .9rem; }
+  .fly-billing-list h3 { font-size: .74rem; font-weight: 800; text-transform: uppercase; letter-spacing: .06em;
+                         color: var(--fly-muted); margin: 0 0 .4rem; }
+  .fly-billing-row { display: flex; gap: .8rem; align-items: center; padding: .5rem 0; font-size: .86rem;
+                     border-bottom: 1px solid rgba(148, 163, 184, .08); }
+  .fly-billing-row:last-child { border-bottom: none; }
+  .fly-billing-row .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .fly-billing-row .what small { display: block; color: var(--fly-muted); font-size: .78rem; }
+  .fly-billing-row .amt { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .fly-billing-row a { color: var(--fly-cta); font-weight: 700; font-size: .82rem; }
+  .fly-billing-actions { display: flex; gap: .5rem; align-items: center; margin-top: .8rem; flex-wrap: wrap; }
+  .fly-billing-actions small { color: var(--fly-muted); font-size: .8rem; }
 </style>
 {% endblock %}
 
@@ -85,6 +124,26 @@
       <p>A verified portal gets a join code, and its admins can see their members' trips and expenses.
          Check that the person asking really works at the company before you verify it.</p>
     </div>
+  </div>
+
+  {% set b = billing_status %}
+  <div class="fly-panel fly-billing-status">
+    <h2>Company billing (book without a card, invoiced monthly)</h2>
+    <div class="fly-chips">
+      <span class="fly-chip {{ 'ok' if b.feature else 'warn' }}">{{ 'On' if b.feature else 'Off' }} on this server</span>
+      <span class="fly-chip {{ 'ok' if b.stripe else 'warn' }}">Stripe: {{ b.stripe or 'not set up' }}</span>
+      <span class="fly-chip {{ 'ok' if b.webhook else 'warn' }}">Stripe webhook: {{ 'set' if b.webhook else 'not set' }}</span>
+      <span class="fly-chip">Duffel: {{ b.duffel or 'not set up' }}</span>
+      <span class="fly-chip">Monthly invoices: {{ 'automatic on the 1st' if b.auto else 'sent from here' }}</span>
+    </div>
+    {% if not b.feature %}
+      <p>Off: every traveler pays by card. To start, fund Flyby's Duffel balance, add the Stripe keys and set
+         COMPANY_BILLING_ENABLED=true on the server (see SERVER.md), then switch billing on per company below.
+         You can set up companies now; nothing changes for travelers until it's on.</p>
+    {% else %}
+      <p>On for the companies switched on below: their travelers book Duffel flights with no card, Flyby's
+         Duffel balance pays, and the company gets a Stripe invoice. Keep the Duffel balance topped up.</p>
+    {% endif %}
   </div>
 
   {% set pending = rows | selectattr("company._status", "equalto", "pending") | list %}
@@ -155,6 +214,58 @@
           <div><dt>Asked by</dt><dd>{{ row.requester.email if row.requester else '—' }}</dd></div>
         </dl>
         {% if c._status == "suspended" %}<div class="fly-note">Suspended: nobody can join, and its admins can't see members' trips or expenses.{% if c._review_note %} Note: {{ c._review_note }}{% endif %}</div>{% endif %}
+        {% set bl = row.billing %}
+        {% if bl %}
+        <details class="fly-billing" {% if bl.switchedOn or bl.unbilled.count or bl.invoices %}open{% endif %}>
+          <summary>Billing
+            {% if bl.enabled %}<span class="fly-badge ok">Invoiced</span>
+            {% elif bl.switchedOn %}<span class="fly-badge warn">Switched on, waiting for the server switch</span>
+            {% else %}<span class="fly-badge muted">Card payment</span>{% endif %}
+          </summary>
+          <dl class="fly-facts">
+            <div><dt>This month</dt><dd>${{ '{:,.2f}'.format(bl.monthSpend) }}{% if bl.limitUsd %} of ${{ '{:,.0f}'.format(bl.limitUsd) }}{% endif %}</dd></div>
+            <div><dt>Not billed yet</dt><dd>${{ '{:,.2f}'.format(bl.unbilled.amount) }} · {{ bl.unbilled.count }} booking{{ '' if bl.unbilled.count == 1 else 's' }}</dd></div>
+            <div><dt>Owed (open invoices)</dt><dd>${{ '{:,.2f}'.format(bl.outstanding) }}</dd></div>
+          </dl>
+          <form class="fly-billing-form" onsubmit="return saveBilling(event, '{{ c.id }}', '{{ c._name | e }}')">
+            <label class="inline"><input type="checkbox" name="enabled" {% if bl.switchedOn %}checked{% endif %}> Bill by invoice</label>
+            <label>Billing email<input type="email" name="email" value="{{ bl.email }}" placeholder="ap@company.com"></label>
+            <label>Monthly limit ($)<input type="number" name="limitUsd" min="1" step="1" value="{{ bl.limitUsd if bl.limitUsd else '' }}" placeholder="No limit"></label>
+            <label>Days to pay<input type="number" name="termsDays" min="1" max="90" step="1" value="{{ bl.termsDays }}"></label>
+            <button class="fly-act" type="submit">Save</button>
+          </form>
+          {% if bl.unbilled.charges %}
+          <div class="fly-billing-list">
+            <h3>Not billed yet</h3>
+            {% for ch in bl.unbilled.charges %}
+            <div class="fly-billing-row">
+              <div class="what">{{ ch.description }}<small>{{ ch.traveler or '' }}{% if ch.bookingReference %} · Ref {{ ch.bookingReference }}{% endif %} · booked {{ ch.createdAt[:10] }}</small></div>
+              <div class="amt">{{ ch.currency }} {{ '{:,.2f}'.format(ch.amount) }}</div>
+              <button class="fly-act danger" onclick="removeCharge('{{ c.id }}', '{{ ch.id }}')">Remove</button>
+            </div>
+            {% endfor %}
+          </div>
+          {% endif %}
+          <div class="fly-billing-actions">
+            <button class="fly-act primary" onclick="invoiceNow('{{ c.id }}', '{{ c._name | e }}', {{ '%.2f' | format(bl.unbilled.amount) }})"
+                    {% if not bl.unbilled.count or not b.stripe or not bl.email %}disabled{% endif %}>Invoice now</button>
+            <small>{% if not b.stripe %}Needs the Stripe key on the server.{% elif not bl.email %}Add a billing email first.{% elif not bl.unbilled.count %}Nothing to invoice yet.{% else %}Sends one Stripe invoice for everything not billed yet.{% endif %}</small>
+          </div>
+          {% if bl.invoices %}
+          <div class="fly-billing-list">
+            <h3>Invoices</h3>
+            {% for inv in bl.invoices %}
+            <div class="fly-billing-row">
+              <div class="what">{{ inv.number or 'Invoice' }} · {{ inv.period }} · {{ inv.charges }} booking{{ '' if inv.charges == 1 else 's' }}
+                <small>{% if inv.dueDate %}Due {{ inv.dueDate }} · {% endif %}{{ inv.status | replace('_', ' ') }}{% if inv.error %} · {{ inv.error }}{% endif %}</small></div>
+              <div class="amt">{{ inv.currency }} {{ '{:,.2f}'.format(inv.amount) }}</div>
+              {% if inv.hostedUrl %}<a href="{{ inv.hostedUrl }}" target="_blank" rel="noopener">View</a>{% endif %}
+            </div>
+            {% endfor %}
+          </div>
+          {% endif %}
+        </details>
+        {% endif %}
       {% elif c._review_note %}
         <div class="fly-note">Reason given: {{ c._review_note }}</div>
       {% endif %}
@@ -183,6 +294,40 @@
     suspend: (name) => `Suspend ${name}? Nobody can join, and its admins lose access to members' trips and expenses until it's reactivated.`,
     reactivate: (name) => `Reactivate ${name}?`,
   };
+
+  async function billingCall(url, body, okReload) {
+    try {
+      const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                          body: JSON.stringify(body || {}) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) { notify(data.error || 'That didn’t work.', true); return false; }
+      notify(data.message || 'Done');
+      if (okReload) setTimeout(() => window.location.reload(), 1200);
+      return true;
+    } catch (err) { notify('Could not reach the backend.', true); return false; }
+  }
+  async function saveBilling(event, id, name) {
+    event.preventDefault();
+    const f = event.target;
+    const enabled = f.enabled.checked;
+    if (enabled && !confirm(`Bill ${name} by invoice? Its travelers will book Duffel flights with no card, paid from Flyby's Duffel balance, and ${name} gets a Stripe invoice.`)) return false;
+    const button = f.querySelector('button'); button.disabled = true;
+    const ok = await billingCall(`/companies/${id}/billing`, {
+      enabled, email: f.email.value.trim(), limitUsd: f.limitUsd.value.trim(), termsDays: f.termsDays.value.trim() }, true);
+    if (!ok) button.disabled = false;
+    return false;
+  }
+  async function invoiceNow(id, name, amount) {
+    if (!confirm(`Send ${name} a Stripe invoice now for $${amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}? Stripe emails it to their billing email.`)) return;
+    document.querySelectorAll(`#portal-${id} button`).forEach((b) => { b.disabled = true; });
+    const ok = await billingCall(`/companies/${id}/billing/invoice`, {}, true);
+    if (!ok) document.querySelectorAll(`#portal-${id} button`).forEach((b) => { b.disabled = false; });
+  }
+  async function removeCharge(id, chargeId) {
+    const note = prompt('Take this booking off the company’s bill? Say why (kept on the record):');
+    if (note === null) return;
+    await billingCall(`/companies/${id}/billing/charges/${chargeId}/remove`, { note }, true);
+  }
 
   async function decide(id, decision, name) {
     let note = '';

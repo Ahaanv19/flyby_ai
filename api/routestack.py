@@ -67,10 +67,11 @@ _BOARD = {
 
 
 class RouteStackError(Exception):
-    def __init__(self, reason, message=""):
+    def __init__(self, reason, message="", code=None):
         super().__init__(message or reason)
         self.reason = reason
         self.message = message
+        self.code = code      # RouteStack's own code, e.g. 5148 = the offer expired
 
 
 # ---------------------------------------------------------------------------
@@ -167,7 +168,7 @@ def _post(path, body):
         if response.status_code >= 300 or data.get("success") is False:
             logger.info("RouteStack %s: HTTP %s code=%s %s", path, response.status_code,
                         data.get("code"), str(data.get("message"))[:160])
-            raise RouteStackError("request_failed", str(data.get("message") or ""))
+            raise RouteStackError("request_failed", str(data.get("message") or ""), code=data.get("code"))
         return data
     raise RouteStackError("not_configured")
 
@@ -446,6 +447,10 @@ def create_quote(rate_id):
     try:
         result = _revalidate(ref)
     except RouteStackError as error:
+        if str(error.code) == "5148" or "expired" in (error.message or "").lower():
+            # The search's offers timed out: the room may well still be there,
+            # at a price only a fresh look at the rooms can give.
+            return None, "offer_expired"
         return None, "rate_unavailable" if error.reason == "request_failed" else error.reason
     total = _f(result.get("totalRate")) or _f(result.get("ourprice"))
     if not total:
@@ -507,6 +512,8 @@ def start_checkout(rate_id, user_id=None, metadata=None):
             body["routestack_metadata"] = metadata
         data = _post("/mcp/hotel/get-payment-url", body)
     except RouteStackError as error:
+        if str(error.code) == "5148" or "expired" in (error.message or "").lower():
+            return None, "offer_expired"   # the search's offers timed out, not the room
         return None, "rate_unavailable" if error.reason == "request_failed" else error.reason
     url = data.get("url") or (data.get("result") or {}).get("url")
     if not url or not str(url).startswith("https://"):

@@ -36,7 +36,6 @@ Run these in Cockpit, after `cd ~/flyby_ai`.
 | Back up the database | `sudo sqlite3 instance/volumes/flyby.db ".backup instance/volumes/flyby-backup.db"` |
 | Open the database | `sudo sqlite3 instance/volumes/flyby.db` (`.quit` to leave) |
 | Portal logins | `docker exec -it flyby-backend python /sso_admin.py list` (also `link`, `reset`, `unlink`) |
-| Demo teammates | `docker exec -it flyby-backend python /demo_team.py add --company "FlyBy AI"` (`remove` takes them out) |
 | Check disk space | `df -h /`; free space with `docker image prune -f` |
 
 These run on their own:
@@ -75,6 +74,34 @@ The signing key lives in `instance/sso/` on the server. Never commit it. If the 
 **@flybyai.net addresses are admin-only.** Only an admin can create a Flyby account for one (Add a teammate, Link, or `sso_admin.py`). They sign in only with the team option on the sign-in page. The website refuses them everywhere else: email sign-up, password sign-in, password reset, changing an account's email to one, the regular Google and Microsoft buttons, and connecting one from Settings. Someone an admin hasn't added gets "ask your admin to add you". Customers' accounts work as before.
 
 **Locked out of the console.** Run `docker exec -it flyby-backend python /sso_admin.py reset <flyby-account-email>` in Cockpit.
+
+## Company billing (book without a card)
+
+For companies Flyby bills by invoice: their travelers book Duffel flights with no card, the fare comes out of **Flyby's Duffel balance**, and the company gets a **Stripe invoice**. Hotels and United/Emirates still go through RouteStack's checkout.
+
+**Turning it on**
+
+1. **Duffel.** Top up the balance: Duffel dashboard (live mode) → Balance → Top-up, then send the bank transfer with the reference shown. Keep it topped up; when it runs low, bookings are refused with nothing charged.
+2. **Stripe.** Get a restricted key (Customers and Invoices: Write) and add a webhook for `https://api.flybyai.net/api/billing/stripe/webhook`, with the events `invoice.paid`, `invoice.payment_failed`, `invoice.overdue` and `invoice.voided`.
+3. **Server.** In `.env`, set:
+   ```
+   COMPANY_BILLING_ENABLED=true
+   STRIPE_SECRET_KEY=rk_live_…
+   STRIPE_WEBHOOK_SECRET=whsec_…
+   BILLING_AUTO_INVOICE=true      # optional: invoices go out on the 1st by themselves
+   ```
+   Then run `docker-compose up -d`.
+4. **Console** → Companies → the company → **Billing**. Tick **Bill by invoice**, enter the billing email, set a monthly limit (recommended) and the days to pay, then click **Save**.
+
+**Every month**
+
+- **Invoices.** With `BILLING_AUTO_INVOICE=true`, each company gets last month's invoice on the 1st. Otherwise, use **Invoice now** on the company's Billing section.
+- **Reconciling.** Check the Duffel balance against the console's "Not billed yet" and "Owed" figures.
+- **Fixing a booking that shouldn't be billed.**
+  - Not invoiced yet: **Remove** it in the console.
+  - Already invoiced: void the invoice in Stripe. Its bookings come back as "Not billed yet", and the next invoice picks them up.
+
+Until `COMPANY_BILLING_ENABLED` is set, nothing changes: every traveler pays by card. You can still prepare companies in the console beforehand.
 
 ## The server
 

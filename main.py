@@ -15,6 +15,7 @@ Run locally:  python main.py   ->   http://localhost:8659
 import json
 import logging
 import os
+from datetime import datetime
 import shutil
 from urllib.parse import urljoin, urlparse
 
@@ -75,6 +76,8 @@ from api.google_api import google_api
 from api.outlook_api import outlook_api
 from api.email_api import email_api
 from api.company_api import company_api, review_portal
+from api.company_billing import billing_api, summary as billing_summary
+from model.billing import BillingCharge, BillingInvoice  # noqa: F401  (tables made by db.create_all)
 
 # database Initialization functions
 from model.user import User, Profile, ensureProfileColumns, initUsers
@@ -105,6 +108,7 @@ app.register_blueprint(google_api)      # /api/google/*  (Google Calendar sync)
 app.register_blueprint(outlook_api)     # /api/outlook/* (Outlook / Microsoft 365 sync)
 app.register_blueprint(email_api)       # /api/email/*   (email status + test message)
 app.register_blueprint(company_api)     # /api/company/* (company portals: join, request, manage)
+app.register_blueprint(billing_api)     # /api/billing/* (company billing: Stripe webhook, company admin view)
 
 # Sign-in portal for @flybyai.net Google accounts (SAML IdP, api/sso_portal.py).
 from api.sso_portal import sso_portal  # noqa: E402
@@ -437,9 +441,86 @@ def companies_console():
             "member_count": len(members),
             "reviewer": reviewer,
             "duplicate_of": same_name,
+            "billing": billing_summary(company) if company._status in ("active", "suspended") else None,
         })
     rows.sort(key=lambda r: (order.get(r["company"]._status, 9), -(r["company"]._created_at.timestamp() if r["company"]._created_at else 0)))
-    return render_template("companies.html", rows=rows, stats=_system_stats())
+    from api import stripe_billing
+    billing_status = {
+        "feature": bool(app.config.get("COMPANY_BILLING_ENABLED")),
+        "stripe": stripe_billing.mode() if app.config.get("STRIPE_SECRET_KEY") else None,
+        "webhook": bool(app.config.get("STRIPE_WEBHOOK_SECRET")),
+        "duffel": "live" if app.config.get("DUFFEL_LIVE") else ("test" if app.config.get("DUFFEL_ACCESS_TOKEN") else None),
+        "auto": bool(app.config.get("BILLING_AUTO_INVOICE")),
+    }
+    return render_template("companies.html", rows=rows, stats=_system_stats(), billing_status=billing_status)
+
+
+def _billing_company_or_404(company_id):
+    company = Company.query.get(company_id)
+    if not company or (not company._created_by and not company._join_code):
+        return None
+    return company
+
+
+@app.route('/companies/<company_id>/billing', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def companies_billing_save(company_id):
+    """Turn invoice billing on or off for a company, with its billing email and limits."""
+    from api.company_billing import save_billing_settings
+    if not request.is_json:
+        return jsonify({'error': 'Expected JSON.'}), 400
+    company = _billing_company_or_404(company_id)
+    if company is None:
+        return jsonify({'error': 'No such company portal.'}), 404
+    problem = save_billing_settings(company, request.get_json(silent=True) or {}, current_user.uuid)
+    if problem:
+        return jsonify({'error': problem}), 400
+    audit("company_billing_settings", company_id=company.id)
+    return jsonify({'message': f"Billing settings saved for {company._name}"}), 200
+
+
+@app.route('/companies/<company_id>/billing/invoice', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def companies_billing_invoice(company_id):
+    """Send the company an invoice now for everything not billed yet."""
+    from api.company_billing import invoice_company
+    if not request.is_json:
+        return jsonify({'error': 'Expected JSON.'}), 400
+    company = _billing_company_or_404(company_id)
+    if company is None:
+        return jsonify({'error': 'No such company portal.'}), 404
+    period = datetime.utcnow().strftime("%Y-%m-%d")
+    rows, errors = invoice_company(company, period, admin_uuid=current_user.uuid)
+    if errors and not rows:
+        return jsonify({'error': errors[0]}), 409
+    if not rows:
+        return jsonify({'message': 'Nothing to invoice: there are no unbilled bookings.'}), 200
+    total = sum(r._amount_cents for r in rows) / 100
+    note = f" ({errors[0]})" if errors else ""
+    return jsonify({'message': f"Invoice sent to {company._name} for ${total:,.2f}{note}"}), 200
+
+
+@app.route('/companies/<company_id>/billing/charges/<charge_id>/remove', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def companies_billing_remove_charge(company_id, charge_id):
+    """Take a booking off the company's bill before it's invoiced."""
+    from api.company_billing import remove_charge
+    if not request.is_json:
+        return jsonify({'error': 'Expected JSON.'}), 400
+    company = _billing_company_or_404(company_id)
+    if company is None:
+        return jsonify({'error': 'No such company portal.'}), 404
+    note = ((request.get_json(silent=True) or {}).get('note') or '').strip()
+    problem = remove_charge(company, charge_id, current_user.uuid, note)
+    if problem:
+        return jsonify({'error': problem}), 409
+    return jsonify({'message': 'Removed from the bill'}), 200
 
 
 @app.route('/companies/<company_id>/<decision>', methods=['POST'])

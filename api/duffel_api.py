@@ -29,10 +29,11 @@ from api.jwt_authorize import token_required
 from api.duffel import (BookingError, create_component_client_key, create_order,
                         get_offer, is_configured, is_live, loyalty_accounts_for,
                         pick_diverse, search_offers)
-from api import routestack_flights
+from api import company_billing, routestack_flights
 from api.flight_ranker import build_context, explain_pick, rank_offers
 from api.trip_advisor import advise, lead_with
 from api import notify
+from model.billing import to_cents
 from model.security import AuditLog
 
 duffel_api = Blueprint('duffel_api', __name__, url_prefix='/api/duffel')
@@ -57,6 +58,13 @@ def status():
         "live": is_live(),
         "bookingEnabled": bool(current_app.config.get("DUFFEL_BOOKING_ENABLED")),
         "maxBookingUsd": current_app.config.get("DUFFEL_MAX_BOOKING_USD"),
+        # "card" (the traveler pays) or "balance" (paid from the Duffel balance;
+        # in test mode that's Duffel's fake balance, so bookings can be tested
+        # without card payments).
+        "paymentType": current_app.config.get("DUFFEL_PAYMENT_TYPE", "card"),
+        # How THIS traveler pays: "card", "company_billing" (no card; Flyby
+        # invoices their company), or "test_balance" (test mode only).
+        "payment": company_billing.plan_for(getattr(g, "current_user", None)),
         # Airlines sold through RouteStack's checkout instead of Duffel.
         "routestackAirlines": sorted(routestack_flights.airlines()),
     }), 200
@@ -364,16 +372,33 @@ def book():
         return jsonify({"error": "This flight is paid for on RouteStack's checkout.",
                         "code": "use_checkout"}), 400
 
+    # A company Flyby invoices: no card, paid from Flyby's Duffel balance, and
+    # billed to the company. Checked against its monthly limit before the
+    # airline is asked. Everyone else is unchanged (card, or test balance).
+    billed_to = None if three_ds else company_billing.billing_company(g.current_user)
+    if billed_to is not None and confirmed:
+        offer = get_offer(offer_id)
+        if offer is None:
+            return jsonify({"error": "That fare is no longer available — please search again.",
+                            "code": "offer_expired"}), 409
+        try:
+            company_billing.check_limit(billed_to, to_cents(offer.get("totalAmount") or offer.get("price")))
+        except company_billing.BillingRefused as refused:
+            AuditLog.record(g.user_id, "flight_booking_refused", False, ip_address=_client_ip(),
+                            reason=refused.code)
+            return jsonify({"error": refused.message, "code": refused.code}), refused.status
+
     AuditLog.record(
         g.user_id, "flight_booking_attempt", True,
         ip_address=_client_ip(), offer_id=offer_id, confirmed=confirmed,
-        payment="card" if three_ds else "balance",
+        payment="card" if three_ds else ("company_billing" if billed_to is not None else "balance"),
     )
 
     try:
         order = create_order(offer_id, passengers, confirmed=confirmed,
                              three_d_secure_session_id=three_ds,
-                             loyalty_accounts=_loyalty_accounts(g.user_id))
+                             loyalty_accounts=_loyalty_accounts(g.user_id),
+                             pay_with_balance=billed_to is not None)
     except BookingError as error:
         AuditLog.record(g.user_id, "flight_booking_refused", False,
                         ip_address=_client_ip(), reason=error.code)
@@ -383,10 +408,14 @@ def book():
         g.user_id, "flight_booked", True, ip_address=_client_ip(),
         order_id=order.get("id"), booking_reference=order.get("booking_reference"),
     )
+    if billed_to is not None:
+        company_billing.record_charge(billed_to, g.current_user, order)
     # The ticket exists and the card is charged; the confirmation email follows
     # on its own and can't affect either.
     notify.flight_booked(g.current_user, order)
     return jsonify({
+        "billing": ({"method": "company_billing", "company": billed_to._name}
+                    if billed_to is not None else None),
         "order": {
             "id": order.get("id"),
             "bookingReference": order.get("booking_reference"),

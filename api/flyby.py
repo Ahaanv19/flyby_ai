@@ -216,6 +216,29 @@ def notifications():
     return _collection_endpoint(Notification, "notifications", "notif_")()
 
 
+# The made-up client companies the app used to put in every new account. They
+# are removed wherever they're still untouched: same name, no notes, and no trip
+# linked to them. Anything a traveler renamed, annotated or used stays.
+_SAMPLE_CLIENTS = {
+    "co_acme": "Acme Corp", "co_globex": "Globex Inc.", "co_initech": "Initech",
+    "co_umbrella": "Umbrella Health", "co_stark": "Stark Industries",
+}
+
+
+def _linked_client_ids(user_id):
+    linked = set()
+    for trip in Trip.query.filter_by(_user_id=user_id).all():
+        company_id = (getattr(trip, "_client_data", None) or {}).get("clientCompanyId")
+        if company_id:
+            linked.add(str(company_id))
+    return linked
+
+
+def _unused_sample(client_id, name, notes, linked):
+    return (_SAMPLE_CLIENTS.get(client_id) == (name or "").strip()
+            and not (notes or "").strip() and client_id not in linked)
+
+
 @flyby_api.route('/client-companies', methods=['GET', 'PUT'])
 @token_required()
 def client_companies():
@@ -224,7 +247,16 @@ def client_companies():
 
     if request.method == 'GET':
         rows = ClientCompany.query.filter_by(_user_id=user_id).all()
-        return jsonify({"companies": [row.read_client() for row in rows]}), 200
+        linked = _linked_client_ids(user_id) if any(r.client_id in _SAMPLE_CLIENTS for r in rows) else set()
+        kept = []
+        for row in rows:
+            if _unused_sample(row.client_id, row._name, row._notes, linked):
+                db.session.delete(row)
+            else:
+                kept.append(row)
+        if len(kept) != len(rows):
+            db.session.commit()
+        return jsonify({"companies": [row.read_client() for row in kept]}), 200
 
     rows, error = _payload_list("companies")
     if error:
@@ -232,11 +264,16 @@ def client_companies():
 
     try:
         existing = {row.client_id: row for row in ClientCompany.query.filter_by(_user_id=user_id).all()}
+        linked = _linked_client_ids(user_id)
         seen = set()
         for item in rows:
             if not isinstance(item, dict):
                 continue
             row_id = str(item.get("id") or "").strip() or f"co_{new_uuid()}"
+            # An old copy of the list (a browser cache) may still carry the
+            # made-up samples; they aren't saved back.
+            if _unused_sample(row_id, item.get("name"), item.get("notes"), linked):
+                continue
             seen.add(row_id)
             row = existing.get(row_id)
             if row is None:

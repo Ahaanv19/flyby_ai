@@ -28,4 +28,7 @@ instance/audit.log*
 # SSO portal signing key (api/sso_portal.py) — never commit
 instance/sso/
 *.log
-
+# Leftovers from the class template (sample people and pictures); never Flyby data.
+instance/uploads/
+instance/backup/
+instance/*.db

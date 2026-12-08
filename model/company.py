@@ -193,18 +193,6 @@ def ensureCompanyColumns():
 
 
 def initCompanies():
-    """Create the company tables and seed the demo workspace."""
+    """Create the company tables. No sample company: portals are requested in the app."""
     with app.app_context():
         db.create_all()
-        if Company.query.first():
-            return
-        demo = Company(
-            id=new_uuid(),
-            _name="Flyby Demo Co.",
-            _domain="flyby.ai",
-            _status="active",
-            _settings={"plan": "enterprise", "seats": 50},
-        )
-        if demo.create():
-            TravelPolicy.for_company(demo.id)
-            print("Seeded demo company")

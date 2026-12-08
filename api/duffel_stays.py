@@ -566,7 +566,8 @@ def create_booking(quote_id, guests, email, phone_number, *, confirmed=False,
         raise BookingError("The guest's first and last name are required.", "missing_guests", 400)
 
     email = str(email or "").strip()
-    phone_number = str(phone_number or "").strip()
+    from api.duffel import normalize_phone
+    phone_number = normalize_phone(phone_number) or str(phone_number or "").strip()
     if not email or not phone_number:
         raise BookingError("An email and phone number are required for the reservation.",
                            "missing_contact", 400)

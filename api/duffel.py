@@ -20,6 +20,7 @@ and its expiry — is carried through the normalized offer shape.
 """
 
 import logging
+import re
 import time
 
 import requests
@@ -660,8 +661,57 @@ def _attach_loyalty(offer_id, offer, passenger, accounts):
     return offer, []
 
 
+_PHONE_E164 = re.compile(r"^\+[1-9]\d{7,14}$")
+PHONE_HELP = "Enter the phone number with its country code, like +1 858 555 0123."
+
+
+def normalize_phone(raw):
+    """
+    A phone number in the form airlines require (E.164: "+18585550123"), or None.
+
+    Accepts how people type: "(858) 555-0123", "858.555.0123", "+1 858 555 0123",
+    "001 858 555 0123". Ten digits with no country code are taken as a US/Canada
+    number; anything else without a "+" (or a leading 00) can't be guessed.
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    digits = re.sub(r"\D", "", text)
+    if text.startswith("+"):
+        candidate = "+" + digits
+    elif digits.startswith("00"):
+        candidate = "+" + digits[2:]
+    elif len(digits) == 10:
+        candidate = "+1" + digits
+    elif len(digits) == 11 and digits.startswith("1"):
+        candidate = "+" + digits
+    else:
+        return None
+    return candidate if _PHONE_E164.match(candidate) else None
+
+
+# Duffel's validation messages name the field ("Field 'phone_number' is invalid").
+_FIELD_HELP = {
+    "phone_number": PHONE_HELP,
+    "email": "Check the traveler's email address.",
+    "born_on": "Check the traveler's date of birth.",
+    "given_name": "Check the traveler's first name: letters only, as on their ID.",
+    "family_name": "Check the traveler's last name: letters only, as on their ID.",
+    "title": "Check the traveler's title.",
+    "gender": "Check the traveler's gender.",
+}
+
+
+def _friendly_order_error(detail):
+    """Duffel's "Field 'x' is invalid" as something a traveler can fix, or None."""
+    match = re.search(r"[Ff]ield '([a-z_]+)'", detail or "")
+    if not match:
+        return None
+    return _FIELD_HELP.get(match.group(1)) or "The airline didn't accept one of the traveler's details. Check them and try again."
+
+
 def create_order(offer_id, passengers, *, confirmed=False, three_d_secure_session_id=None,
-                 loyalty_accounts=None):
+                 loyalty_accounts=None, pay_with_balance=False):
     """
     Create a real order for an offer. **This charges money on a live token.**
 
@@ -670,7 +720,9 @@ def create_order(offer_id, passengers, *, confirmed=False, three_d_secure_sessio
         by the frontend from Duffel's card component + 3-D Secure). The traveler
         pays with their own card; Flyby never touches card data or fronts money.
       * **Balance:** with no 3DS session, the order is paid from Flyby's Duffel
-        balance. Only used if you deliberately run the balance model.
+        balance. Only used if you deliberately run the balance model, or for a
+        company Flyby bills by invoice (``pay_with_balance``, decided by
+        ``api.company_billing``).
 
     Refuses unless every guard passes:
       * booking is explicitly enabled (``DUFFEL_BOOKING_ENABLED``)
@@ -732,6 +784,15 @@ def create_order(offer_id, passengers, *, confirmed=False, three_d_secure_sessio
     for passenger, pid in zip(passengers, offer_passenger_ids):
         passenger["id"] = pid
 
+    # Airlines only take phone numbers as "+<country code><number>". Convert what
+    # was typed, or stop here with something the traveler can fix.
+    for index, passenger in enumerate(passengers, start=1):
+        phone = normalize_phone(passenger.get("phone_number"))
+        if phone is None:
+            who = f" for traveler {index}" if len(passengers) > 1 else ""
+            raise BookingError(f"{PHONE_HELP[:-1]}{who}.", "invalid_phone", 400)
+        passenger["phone_number"] = phone
+
     # The airline decides whether it needs passport details. Sending the order
     # without them when it does is a guaranteed rejection after the traveler has
     # already authenticated their card, so stop here with something they can fix.
@@ -776,6 +837,13 @@ def create_order(offer_id, passengers, *, confirmed=False, three_d_secure_sessio
             "currency": offer["currency"],
             "three_d_secure_session_id": three_d_secure_session_id,
         }
+    elif pay_with_balance:
+        # A company Flyby invoices: paid from Flyby's balance, billed to them.
+        payment = {
+            "type": "balance",
+            "amount": str(amount),
+            "currency": offer["currency"],
+        }
     elif payment_type == "card":
         # Card model is configured but the frontend didn't complete the card +
         # 3DS step, so there's nothing to charge — refuse rather than silently
@@ -815,6 +883,18 @@ def create_order(offer_id, passengers, *, confirmed=False, three_d_secure_sessio
         except ValueError:
             detail = response.text[:200]
         logger.error("Duffel order failed %s: %s", response.status_code, detail)
+        if payment.get("type") == "balance" and "balance" in (detail or "").lower():
+            # Flyby's Duffel balance can't cover it. Nothing was booked or charged.
+            logger.error("DUFFEL BALANCE TOO LOW for a %s %s booking", amount, offer["currency"])
+            raise BookingError(
+                "Flyby couldn't complete this booking right now, and nothing was booked or charged. "
+                "Please try again later or contact Flyby support.",
+                "balance_too_low", 402,
+            )
+        friendly = _friendly_order_error(detail)
+        if friendly:
+            # The traveler's details were refused; nothing was booked or charged.
+            raise BookingError(friendly, "invalid_passenger_details", 400)
         raise BookingError(detail or "The airline declined the booking.", "order_failed", 502)
 
     return response.json().get("data", {})
