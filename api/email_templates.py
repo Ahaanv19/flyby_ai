@@ -422,6 +422,29 @@ def trip_cancelled(name, trip, app_url=None):
 # Company portals
 # ---------------------------------------------------------------------------
 
+def intern_welcome():
+    """
+    Sent to a new intern once their signed onboarding letter is uploaded on the
+    console's Interns page. The text Ahaan wrote for the first one (Gabriela).
+    """
+    subject = f"Welcome to the {BRAND} team"
+    paras = [
+        "Greetings,",
+        f"If you\u2019ve received this email, your onboarding letter has been processed. Welcome to the {BRAND} team! "
+        "We are so excited to work with you!",
+        "Please make sure you\u2019re in contact with Ahaan, our Work Experience Program Director. He\u2019ll be your "
+        "supervisor, working closely with you throughout your internship, and your main point of contact for any "
+        "questions. You can reach him at ahaan@flybyai.net or via his number.",
+        "Welcome aboard!",
+    ]
+    sign = (f'<p style="margin:18px 0 0;font-size:15px;line-height:1.6;color:{INK};">'
+            f"Best regards,<br>The {escape(BRAND)} Team</p>")
+    html = _page(f"Welcome to the {BRAND} team", "".join(_paragraph(p) for p in paras) + sign,
+                 footer=f"Sent by the {BRAND} team. Reply to this email to reach Ahaan.")
+    text = "\n\n".join(paras) + f"\n\nBest regards,\nThe {BRAND} Team"
+    return subject, text, html
+
+
 def portal_requested(company_name, domain, requester_name, requester_email, console_url):
     """To whoever reviews portals at Flyby: a new request is waiting."""
     subject = f"Company portal to verify: {company_name}"

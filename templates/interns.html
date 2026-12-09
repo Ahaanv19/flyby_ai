@@ -1,0 +1,255 @@
+{% extends "layouts/base.html" %}
+{% set project = "Interns" %}
+
+{#
+  The intern portal (Flyby admins only).
+
+  Add an intern with their name and email. When their signed onboarding letter
+  (PDF) is uploaded, with the entry or later on their row, it is stored
+  privately on the server, the welcome email goes out on its own and they show
+  as processed. More intern tools can be added here later.
+#}
+
+{% block style %}
+<style>
+  .fly-head { display: flex; align-items: flex-end; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.6rem; }
+  .fly-head h1 { font-size: 1.8rem; font-weight: 800; letter-spacing: -.02em; margin: 0 0 .25rem; }
+  .fly-head p { color: var(--fly-muted); margin: 0; font-size: .93rem; max-width: 64ch; }
+  .fly-section-title {
+    font-size: .76rem; font-weight: 800; letter-spacing: .07em; text-transform: uppercase;
+    color: var(--fly-muted); margin: 1.8rem 0 .7rem;
+  }
+
+  .fly-add { padding: 1.2rem 1.25rem; }
+  .fly-add h2 { font-size: 1.02rem; font-weight: 800; margin: 0 0 .25rem; }
+  .fly-add > p { color: var(--fly-muted); font-size: .86rem; margin: 0 0 1rem; max-width: 70ch; }
+  .fly-add form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.4fr) auto; gap: .6rem; align-items: end; }
+  .fly-add label { display: grid; gap: .32rem; font-size: .72rem; font-weight: 700; color: var(--fly-muted);
+                   text-transform: uppercase; letter-spacing: .05em; }
+  .fly-add input[type=text], .fly-add input[type=email] {
+    padding: .55rem .7rem; border-radius: 9px; font: inherit; font-size: .9rem; text-transform: none; letter-spacing: 0;
+    color: var(--fly-text); background: rgba(255, 255, 255, .04); border: 1px solid var(--fly-border);
+  }
+  .fly-add input[type=file] { font: inherit; font-size: .84rem; color: var(--fly-muted); text-transform: none; letter-spacing: 0;
+                              padding: .42rem .5rem; border: 1px dashed var(--fly-border-strong); border-radius: 9px; }
+  .fly-add input:focus { outline: 2px solid var(--fly-cta); outline-offset: 1px; }
+  .fly-add input[type=file]::file-selector-button {
+    margin-right: .6rem; padding: .32rem .7rem; border-radius: 7px; cursor: pointer;
+    font: inherit; font-size: .8rem; font-weight: 700; color: var(--fly-text);
+    background: rgba(255, 255, 255, .08); border: 1px solid var(--fly-border);
+  }
+  .fly-add input[type=file]::file-selector-button:hover { background: rgba(255, 255, 255, .14); }
+  @media (max-width: 900px) { .fly-add form { grid-template-columns: 1fr; } }
+
+  .fly-act {
+    padding: .5rem .9rem; border-radius: 9px; cursor: pointer;
+    font-family: inherit; font-size: .84rem; font-weight: 700; white-space: nowrap;
+    color: var(--fly-text); background: rgba(255, 255, 255, .05); border: 1px solid var(--fly-border);
+  }
+  .fly-act:hover { background: rgba(255, 255, 255, .1); border-color: var(--fly-border-strong); }
+  .fly-act.primary { background: var(--fly-cta); border-color: var(--fly-cta); color: #fff; }
+  .fly-act.primary:hover { filter: brightness(1.08); }
+  .fly-act:disabled { opacity: .45; cursor: not-allowed; }
+  .fly-act:focus-visible { outline: 2px solid var(--fly-cta); outline-offset: 2px; }
+
+  .fly-table-wrap { padding: .35rem; overflow-x: auto; }
+  table.fly-table { width: 100%; border-collapse: collapse; font-size: .89rem; min-width: 760px; }
+  table.fly-table thead th {
+    text-align: left; padding: .8rem 1rem; color: var(--fly-muted); font-size: .74rem; font-weight: 700;
+    text-transform: uppercase; letter-spacing: .06em; border-bottom: 1px solid var(--fly-border); white-space: nowrap;
+  }
+  table.fly-table tbody td { padding: .85rem 1rem; border-bottom: 1px solid rgba(148, 163, 184, .08); vertical-align: middle; }
+  table.fly-table tbody tr:last-child td { border-bottom: none; }
+  .fly-person .nm { font-weight: 700; }
+  .fly-person .em { color: var(--fly-muted); font-size: .82rem; }
+  .fly-dim { color: var(--fly-muted); font-size: .82rem; }
+  .fly-letter { color: var(--fly-cta); font-weight: 700; text-decoration: none; }
+  .fly-letter:hover { text-decoration: underline; }
+  .fly-ok { color: #86efac; font-weight: 700; }
+  .fly-wait { color: #fcd34d; font-weight: 700; }
+  .fly-bad { color: #fecaca; font-weight: 700; }
+  .fly-empty { padding: 1.4rem 1.25rem; color: var(--fly-muted); font-size: .9rem; }
+
+  #fly-toast {
+    position: fixed; bottom: 1.4rem; left: 50%; transform: translateX(-50%) translateY(1.5rem);
+    padding: .8rem 1.2rem; border-radius: 12px; max-width: min(92vw, 560px);
+    font-size: .89rem; font-weight: 700; color: var(--fly-text);
+    background: rgba(17, 26, 46, .96); border: 1px solid var(--fly-border-strong);
+    box-shadow: 0 20px 44px -20px rgba(0, 0, 0, .9);
+    opacity: 0; pointer-events: none; transition: opacity .2s ease, transform .2s ease; z-index: 100;
+  }
+  #fly-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  #fly-toast.err { border-color: rgba(248, 113, 113, .5); color: #fecaca; }
+</style>
+{% endblock %}
+
+{% block body %}
+<div class="fly-wrap">
+  <div class="fly-head">
+    <div>
+      <h1>Interns</h1>
+      <p>Add an intern, then upload their signed onboarding letter when it comes back. The letter is kept privately
+         here, the welcome email goes out to them automatically, and they show as processed.</p>
+    </div>
+  </div>
+
+  <section class="fly-panel fly-add" aria-labelledby="fly-add-title">
+    <h2 id="fly-add-title">Add an intern</h2>
+    <p>Attach the signed letter now to send the "Welcome to the Flyby AI team" email right away, or leave it off and
+       upload it on their row later. The email comes from ahaan@flybyai.net, points them to Ahaan as their supervisor,
+       and their replies go to ahaan@flybyai.net.</p>
+    <form id="intern-form" onsubmit="return addIntern(event)">
+      <label>Name<input type="text" name="name" maxlength="120" autocomplete="off" required></label>
+      <label>Email<input type="email" name="email" autocomplete="off" required></label>
+      <label>Signed onboarding letter (PDF, optional)<input type="file" name="letter" accept="application/pdf,.pdf"></label>
+      <button class="fly-act primary" type="submit">Add intern</button>
+    </form>
+  </section>
+
+  <div class="fly-section-title">Interns · {{ interns | length }}</div>
+  {% if interns %}
+  <div class="fly-panel fly-table-wrap">
+    <table class="fly-table">
+      <thead>
+        <tr><th>Intern</th><th>Onboarding letter</th><th>Added</th><th>Status</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for i in interns %}
+        <tr>
+          <td class="fly-person"><div class="nm">{{ i.name }}</div><div class="em">{{ i.email }}</div></td>
+          <td>
+            {% if i.hasLetter %}
+              <a class="fly-letter" href="{{ url_for('interns_letter', intern_id=i.id) }}" target="_blank" rel="noopener">View letter</a>
+              {% if i.letterSize %}<div class="fly-dim">{{ i.letterFilename }} · {{ (i.letterSize / 1024) | round | int }} KB</div>{% endif %}
+            {% else %}
+              <input type="file" accept="application/pdf,.pdf" hidden id="letter-{{ i.id }}"
+                     data-id="{{ i.id }}" data-name="{{ i.name }}" data-email="{{ i.email }}" data-welcomed="{{ 'yes' if i.emailSentAt else '' }}"
+                     onchange="uploadLetter(this)">
+              <button class="fly-act" type="button" onclick="document.getElementById('letter-{{ i.id }}').click()">Upload signed letter</button>
+            {% endif %}
+          </td>
+          <td><time data-local datetime="{{ i.createdAt }}">{{ i.createdAt[:10] if i.createdAt else '' }}</time>{% if i.uploadedBy %}<div class="fly-dim">by {{ i.uploadedBy }}</div>{% endif %}</td>
+          <td>
+            {% if not i.hasLetter %}
+              <span class="fly-wait">Waiting for signed letter</span>
+            {% elif i.processed %}
+              <span class="fly-ok">Processed</span>
+              <div class="fly-dim">Welcome email sent <time data-local datetime="{{ i.emailSentAt }}">{{ i.emailSentAt[:10] }}</time>{% if i.emailsSent > 1 %} · {{ i.emailsSent }} times{% endif %}</div>
+            {% elif i.emailError %}
+              <span class="fly-bad">Letter received · email not sent</span><div class="fly-dim">{{ i.emailError }}</div>
+            {% else %}
+              <span class="fly-wait">Letter received · email not sent yet</span>
+            {% endif %}
+          </td>
+          <td style="text-align:right;">
+            {% if i.hasLetter %}
+            <button class="fly-act" data-id="{{ i.id }}" data-name="{{ i.name }}" data-email="{{ i.email }}" onclick="resendWelcome(this)">Resend email</button>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="fly-panel fly-empty">No interns yet. Add one above.</div>
+  {% endif %}
+</div>
+
+<div id="fly-toast" role="status" aria-live="polite"></div>
+
+<script>
+  const toast = document.getElementById('fly-toast');
+  let toastTimer = null;
+  function notify(message, isError) {
+    toast.textContent = message;
+    toast.classList.toggle('err', Boolean(isError));
+    toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toast.classList.remove('show'), 5200);
+  }
+
+  async function addIntern(event) {
+    event.preventDefault();
+    const form = event.target;
+    const file = form.elements['letter'].files[0];
+    if (file && file.size > 10 * 1024 * 1024) { notify('That file is over 10 MB.', true); return false; }
+    const name = form.elements['name'].value.trim(), email = form.elements['email'].value.trim();
+    if (file && !confirm(`Add ${name} and email the welcome message to ${email}?`)) return false;
+    const button = form.querySelector('button');
+    button.disabled = true; button.textContent = file ? 'Sending…' : 'Adding…';
+    try {
+      const body = new FormData(form);
+      const response = await fetch('/interns', { method: 'POST', body });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) { notify(data.error || 'That didn’t work.', true); return false; }
+      notify(data.message || 'Added', data.emailed === false);
+      setTimeout(() => window.location.reload(), 1600);
+    } catch (err) {
+      notify('Could not reach the backend.', true);
+    } finally {
+      button.disabled = false; syncAddButton();
+    }
+    return false;
+  }
+
+  // The add button says what will happen: with a letter attached the email goes out now.
+  const addForm = document.getElementById('intern-form');
+  function syncAddButton() {
+    const hasFile = addForm.elements['letter'].files.length > 0;
+    addForm.querySelector('button').textContent = hasFile ? 'Add and send welcome email' : 'Add intern';
+  }
+  addForm.elements['letter'].addEventListener('change', syncAddButton);
+
+  async function uploadLetter(input) {
+    const file = input.files[0];
+    if (!file) return;
+    const { id, name, email, welcomed } = input.dataset;
+    if (file.size > 10 * 1024 * 1024) { notify('That file is over 10 MB.', true); input.value = ''; return; }
+    const question = welcomed
+      ? `Save this as ${name}'s signed letter? (They've already had the welcome email, so it won't be sent again.)`
+      : `Save this as ${name}'s signed letter and email the welcome message to ${email}?`;
+    if (!confirm(question)) { input.value = ''; return; }
+    const button = input.nextElementSibling;
+    button.disabled = true; button.textContent = welcomed ? 'Saving…' : 'Sending…';
+    try {
+      const body = new FormData();
+      body.append('letter', file);
+      const response = await fetch(`/interns/${id}/letter`, { method: 'POST', body });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        notify(data.error || 'That didn’t work.', true);
+        button.disabled = false; button.textContent = 'Upload signed letter'; input.value = '';
+        return;
+      }
+      notify(data.message || 'Saved', data.emailed === false);
+      setTimeout(() => window.location.reload(), 1600);
+    } catch (err) {
+      notify('Could not reach the backend.', true);
+      button.disabled = false; button.textContent = 'Upload signed letter'; input.value = '';
+    }
+  }
+
+  // Show dates in this computer's time zone (they're stored in UTC).
+  document.querySelectorAll('time[data-local]').forEach((el) => {
+    const when = new Date(el.getAttribute('datetime'));
+    if (!isNaN(when)) el.textContent = when.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  });
+
+  async function resendWelcome(button) {
+    const { id, name, email } = button.dataset;
+    if (!confirm(`Send the welcome email to ${name} (${email}) again?`)) return;
+    button.disabled = true;
+    try {
+      const response = await fetch(`/interns/${id}/resend`, { method: 'POST' });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) { notify(data.error || 'That didn’t work.', true); button.disabled = false; return; }
+      notify(data.message || 'Sent');
+      setTimeout(() => window.location.reload(), 1400);
+    } catch (err) {
+      notify('Could not reach the backend.', true);
+      button.disabled = false;
+    }
+  }
+</script>
+{% endblock %}

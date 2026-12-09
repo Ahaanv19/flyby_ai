@@ -32,3 +32,5 @@ instance/sso/
 instance/uploads/
 instance/backup/
 instance/*.db
+# Interns' signed onboarding letters (personal documents): never commit.
+instance/interns/

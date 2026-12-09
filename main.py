@@ -78,6 +78,7 @@ from api.email_api import email_api
 from api.company_api import company_api, review_portal
 from api.company_billing import billing_api, summary as billing_summary
 from model.billing import BillingCharge, BillingInvoice  # noqa: F401  (tables made by db.create_all)
+from model.intern import Intern
 
 # database Initialization functions
 from model.user import User, Profile, ensureProfileColumns, initUsers
@@ -521,6 +522,198 @@ def companies_billing_remove_charge(company_id, charge_id):
     if problem:
         return jsonify({'error': problem}), 409
     return jsonify({'message': 'Removed from the bill'}), 200
+
+
+# ---------------------------------------------------------------------------
+# Interns (console): add an intern, and once their signed onboarding letter is
+# uploaded (with the entry or later on their row) the welcome email goes out
+# on its own and they show as processed. Letters are kept privately under
+# instance/interns/<id>/ (on the server's data volume, never in git) and only
+# Flyby admins can open them.
+# ---------------------------------------------------------------------------
+
+INTERN_LETTER_MAX_BYTES = 10 * 1024 * 1024
+INTERN_REPLY_TO = "ahaan@flybyai.net"
+
+
+def _intern_or_404(intern_id):
+    return db.session.get(Intern, intern_id)
+
+
+def _read_intern_letter(letter):
+    """Read an uploaded letter. Returns (bytes, None) or (None, the problem to show)."""
+    data = letter.read(INTERN_LETTER_MAX_BYTES + 1)
+    if len(data) > INTERN_LETTER_MAX_BYTES:
+        return None, 'That file is over 10 MB.'
+    if not data.startswith(b"%PDF"):
+        return None, 'That file isn\'t a PDF. Upload the signed letter as a PDF.'
+    return data, None
+
+
+def _store_intern_letter(intern, filename, data):
+    """Write the letter to the intern's private folder (not committed here)."""
+    from werkzeug.utils import secure_filename
+    folder = os.path.join(app.instance_path, "interns", intern.id)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    path = os.path.join(folder, "onboarding-letter.pdf")
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "wb") as handle:
+        handle.write(data)
+    intern._letter_filename = (secure_filename(filename or "") or "onboarding-letter.pdf")[:255]
+    intern._letter_size = len(data)
+    intern._letter_path = os.path.relpath(path, app.instance_path)
+
+
+def _send_intern_welcome(intern):
+    """Send the welcome email now and record the outcome. Returns (ok, problem)."""
+    from api import mailer
+    from api.email_templates import intern_welcome
+    from model.base import utcnow
+    subject, text, html = intern_welcome()
+    ok, problem = mailer.send_now(intern._email, subject, text, html, kind="intern_welcome",
+                                  reply_to=INTERN_REPLY_TO)
+    if ok:
+        intern._email_sent_at = utcnow()
+        intern._emails_sent = (intern._emails_sent or 0) + 1
+        intern._email_error = None
+    else:
+        intern._email_error = (problem or "The email couldn't be sent.")[:255]
+    db.session.commit()
+    AuditLog.record(current_user.uuid, "intern_welcome_email", bool(ok), target_type="intern",
+                    target_id=intern.id, error=None if ok else intern._email_error)
+    return ok, problem
+
+
+@app.route('/interns')
+@login_required
+@admin_required
+@ip_allowlist()
+def interns_console():
+    """The Interns page: everyone added, their letter, and whether the welcome email went out."""
+    rows = []
+    for intern in Intern.query.order_by(Intern._created_at.desc()).all():
+        uploader = User.by_uuid(intern._uploaded_by) if intern._uploaded_by else None
+        rows.append({**intern.read(), "uploadedBy": uploader.name if uploader else None})
+    return render_template("interns.html", interns=rows, stats=_system_stats())
+
+
+@app.route('/interns', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def interns_add():
+    """Add an intern. With their signed letter (PDF) the welcome email goes out now;
+    without it they wait on the list until the letter is uploaded on their row."""
+    import re as _re
+    if not _same_origin():
+        return jsonify({'error': 'Request refused.'}), 403
+    name = (request.form.get('name') or '').strip()[:120]
+    email = (request.form.get('email') or '').strip().lower()
+    letter = request.files.get('letter')
+    if not name:
+        return jsonify({'error': "Enter the intern's name."}), 400
+    if not _re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email) or len(email) > 255:
+        return jsonify({'error': 'Enter a valid email address.'}), 400
+    data = None
+    if letter is not None and letter.filename:
+        data, problem = _read_intern_letter(letter)
+        if problem:
+            return jsonify({'error': problem}), 400
+    if Intern.query.filter(db.func.lower(Intern._email) == email).first():
+        return jsonify({'error': f'{email} is already on the list.'}), 409
+
+    intern = Intern(_name=name, _email=email, _uploaded_by=current_user.uuid)
+    db.session.add(intern)
+    db.session.flush()
+    if data is not None:
+        _store_intern_letter(intern, letter.filename, data)
+    db.session.commit()
+    audit("intern_added", intern_id=intern.id)
+    AuditLog.record(current_user.uuid, "intern_added", True, target_type="intern", target_id=intern.id)
+
+    if data is None:
+        return jsonify({'message': f'{name} added. Upload their signed letter on their row when it comes back '
+                                   'and the welcome email goes out then.', 'waiting': True}), 201
+    ok, problem = _send_intern_welcome(intern)
+    if ok:
+        return jsonify({'message': f'{name} added and processed. Welcome email sent to {email}.', 'emailed': True}), 201
+    return jsonify({'message': f"{name} added, but the welcome email didn't send: {problem}. Use Resend email.",
+                    'emailed': False}), 201
+
+
+@app.route('/interns/<intern_id>/letter', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def interns_upload_letter(intern_id):
+    """Upload the signed letter to an intern already on the list. If they haven't had
+    the welcome email yet it goes out now and they show as processed."""
+    if not _same_origin():
+        return jsonify({'error': 'Request refused.'}), 403
+    intern = _intern_or_404(intern_id)
+    if intern is None:
+        return jsonify({'error': 'No such intern.'}), 404
+    if intern._letter_path:
+        return jsonify({'error': f'{intern._name} already has a signed letter on file.'}), 409
+    letter = request.files.get('letter')
+    if letter is None or not letter.filename:
+        return jsonify({'error': 'Choose their signed onboarding letter (PDF).'}), 400
+    data, problem = _read_intern_letter(letter)
+    if problem:
+        return jsonify({'error': problem}), 400
+    _store_intern_letter(intern, letter.filename, data)
+    db.session.commit()
+    audit("intern_letter_uploaded", intern_id=intern.id)
+    AuditLog.record(current_user.uuid, "intern_letter_uploaded", True, target_type="intern", target_id=intern.id)
+
+    if intern._email_sent_at:   # already welcomed: just keep the letter on record
+        return jsonify({'message': f'Letter saved for {intern._name}.', 'emailed': None}), 200
+    ok, problem = _send_intern_welcome(intern)
+    if ok:
+        return jsonify({'message': f'Letter saved and {intern._name} is processed. Welcome email sent to '
+                                   f'{intern._email}.', 'emailed': True}), 200
+    return jsonify({'message': f"Letter saved, but the welcome email didn't send: {problem}. Use Resend email.",
+                    'emailed': False}), 200
+
+
+@app.route('/interns/<intern_id>/letter')
+@login_required
+@admin_required
+@ip_allowlist()
+def interns_letter(intern_id):
+    """Open an intern's signed onboarding letter (admins only)."""
+    from flask import send_file
+    intern = _intern_or_404(intern_id)
+    if intern is None or not intern._letter_path:
+        abort(404)
+    path = os.path.realpath(os.path.join(app.instance_path, intern._letter_path))
+    root = os.path.realpath(os.path.join(app.instance_path, "interns"))
+    if not path.startswith(root + os.sep) or not os.path.isfile(path):
+        abort(404)
+    response = send_file(path, mimetype="application/pdf", as_attachment=False,
+                         download_name=intern._letter_filename or "onboarding-letter.pdf")
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@app.route('/interns/<intern_id>/resend', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def interns_resend(intern_id):
+    """Send the welcome email again."""
+    if not _same_origin():
+        return jsonify({'error': 'Request refused.'}), 403
+    intern = _intern_or_404(intern_id)
+    if intern is None:
+        return jsonify({'error': 'No such intern.'}), 404
+    if not intern._letter_path:   # the email says their letter has been processed
+        return jsonify({'error': 'Upload their signed letter first. The welcome email goes out then.'}), 400
+    ok, problem = _send_intern_welcome(intern)
+    if ok:
+        return jsonify({'message': f'Welcome email sent to {intern._email}.'}), 200
+    return jsonify({'error': f"The email didn't send: {problem}"}), 502
 
 
 @app.route('/companies/<company_id>/<decision>', methods=['POST'])
