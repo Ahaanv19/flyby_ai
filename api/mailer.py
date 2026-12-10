@@ -81,7 +81,7 @@ def _record(ok, message):
     LAST_STATUS["sent" if ok else "failed"] += 1
 
 
-def _build(settings, to, subject, text, html, reply_to=None):
+def _build(settings, to, subject, text, html, reply_to=None, attachments=None):
     message = EmailMessage()
     # A newline in a header would let a value smuggle in headers of its own.
     message["Subject"] = re.sub(r"[\r\n]+", " ", subject).strip()[:200]
@@ -100,6 +100,11 @@ def _build(settings, to, subject, text, html, reply_to=None):
     message.set_content(text)
     if html:
         message.add_alternative(html, subtype="html")
+    # Files to attach: (filename, bytes, "maintype/subtype"), e.g. a PDF letter.
+    for filename, data, mimetype in attachments or ():
+        maintype, _, subtype = (mimetype or "application/octet-stream").partition("/")
+        message.add_attachment(data, maintype=maintype, subtype=subtype or "octet-stream",
+                               filename=re.sub(r"[\r\n\"]+", "", filename)[:120])
     return message
 
 
@@ -209,7 +214,7 @@ def _undeliverable(address):
             or any(domain.endswith("." + d) for d in _RESERVED_DOMAINS))
 
 
-def _prepare(to, subject, text, html, kind, user_id, reply_to=None):
+def _prepare(to, subject, text, html, kind, user_id, reply_to=None, attachments=None):
     to = (to or "").strip()
     if not ADDRESS.match(to):
         return None, "That isn't a valid email address."
@@ -220,7 +225,7 @@ def _prepare(to, subject, text, html, kind, user_id, reply_to=None):
         return None, "That address is on a domain reserved for testing; nothing can be delivered there."
     return {
         "settings": settings, "to": to, "kind": kind, "user_id": user_id,
-        "message": _build(settings, to, subject, text, html, reply_to),
+        "message": _build(settings, to, subject, text, html, reply_to, attachments),
     }, None
 
 
@@ -246,10 +251,11 @@ def send(to, subject, text, html=None, *, kind="notification", user_id=None):
         return False
 
 
-def send_now(to, subject, text, html=None, *, kind="test", user_id=None, reply_to=None):
-    """Deliver immediately and say what the mail server answered: ``(ok, problem)``."""
+def send_now(to, subject, text, html=None, *, kind="test", user_id=None, reply_to=None, attachments=None):
+    """Deliver immediately and say what the mail server answered: ``(ok, problem)``.
+    ``attachments``: optional list of ``(filename, bytes, mimetype)``."""
     try:
-        job, problem = _prepare(to, subject, text, html, kind, user_id, reply_to)
+        job, problem = _prepare(to, subject, text, html, kind, user_id, reply_to, attachments)
         if job is None:
             return False, problem
         ok, error = _attempt(job["settings"], job["message"], attempts=1)

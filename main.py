@@ -78,7 +78,8 @@ from api.email_api import email_api
 from api.company_api import company_api, review_portal
 from api.company_billing import billing_api, summary as billing_summary
 from model.billing import BillingCharge, BillingInvoice  # noqa: F401  (tables made by db.create_all)
-from model.intern import Intern
+from model.intern import (DEFAULT_ROLE, MAX_WEEK, Intern, InternCertificate, InternHours,
+                          ensureInternColumns, format_hours)
 
 # database Initialization functions
 from model.user import User, Profile, ensureProfileColumns, initUsers
@@ -525,19 +526,42 @@ def companies_billing_remove_charge(company_id, charge_id):
 
 
 # ---------------------------------------------------------------------------
-# Interns (console): add an intern, and once their signed onboarding letter is
-# uploaded (with the entry or later on their row) the welcome email goes out
-# on its own and they show as processed. Letters are kept privately under
-# instance/interns/<id>/ (on the server's data volume, never in git) and only
-# Flyby admins can open them.
+# Employees (console, /employees; the old /interns link redirects here).
+#
+# Add an employee; once their signed onboarding letter is uploaded (with the
+# entry or later on their row) the welcome email goes out and they show as
+# processed. Admins then certify hours week by week (each save emails the
+# employee a certification) and can issue a work-experience certification
+# letter (PDF, emailed as an attachment). Letters and issued certificates are
+# kept privately under instance/interns/<id>/ (on the server's data volume,
+# never in git) and only Flyby admins can open them.
 # ---------------------------------------------------------------------------
 
 INTERN_LETTER_MAX_BYTES = 10 * 1024 * 1024
 INTERN_REPLY_TO = "ahaan@flybyai.net"
+# Who signs the certification letters and emails.
+CERT_SIGNER_NAME = os.getenv("CERT_SIGNER_NAME", "Ahaan Vaidyanathan")
+CERT_SIGNER_TITLE = os.getenv("CERT_SIGNER_TITLE", "Chief Technology Officer & Work Experience Program Director")
+CERT_CONTACT = INTERN_REPLY_TO
+CERT_TIMEZONE = "America/Los_Angeles"     # dates on emails and letters are Flyby's local dates
+MAX_WEEKLY_HOURS = 168
 
 
 def _intern_or_404(intern_id):
     return db.session.get(Intern, intern_id)
+
+
+def _local_date(when=None):
+    """'December 10, 2026' in Flyby's time zone (UTC if the zone isn't available)."""
+    from datetime import timezone
+    from zoneinfo import ZoneInfo
+    from model.base import utcnow
+    when = (when or utcnow()).replace(tzinfo=timezone.utc)
+    try:
+        when = when.astimezone(ZoneInfo(CERT_TIMEZONE))
+    except Exception:  # noqa: BLE001 — no tz database: UTC is still a true date
+        pass
+    return f"{when:%B} {when.day}, {when.year}"
 
 
 def _read_intern_letter(letter):
@@ -550,18 +574,36 @@ def _read_intern_letter(letter):
     return data, None
 
 
-def _store_intern_letter(intern, filename, data):
-    """Write the letter to the intern's private folder (not committed here)."""
-    from werkzeug.utils import secure_filename
-    folder = os.path.join(app.instance_path, "interns", intern.id)
+def _private_write(folder, filename, data):
+    """Write a file only the server can read, under instance/interns/. Returns its path."""
     os.makedirs(folder, mode=0o700, exist_ok=True)
-    path = os.path.join(folder, "onboarding-letter.pdf")
+    path = os.path.join(folder, filename)
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, "wb") as handle:
         handle.write(data)
+    return path
+
+
+def _store_intern_letter(intern, filename, data):
+    """Write the onboarding letter to the employee's private folder (not committed here)."""
+    from werkzeug.utils import secure_filename
+    path = _private_write(os.path.join(app.instance_path, "interns", intern.id), "onboarding-letter.pdf", data)
     intern._letter_filename = (secure_filename(filename or "") or "onboarding-letter.pdf")[:255]
     intern._letter_size = len(data)
     intern._letter_path = os.path.relpath(path, app.instance_path)
+
+
+def _send_private_pdf(relative_path, download_name):
+    """Serve a PDF from instance/interns/ (admins only; callers check access)."""
+    from flask import send_file
+    path = os.path.realpath(os.path.join(app.instance_path, relative_path or ""))
+    root = os.path.realpath(os.path.join(app.instance_path, "interns"))
+    if not relative_path or not path.startswith(root + os.sep) or not os.path.isfile(path):
+        abort(404)
+    response = send_file(path, mimetype="application/pdf", as_attachment=False, download_name=download_name)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 def _send_intern_welcome(intern):
@@ -584,34 +626,61 @@ def _send_intern_welcome(intern):
     return ok, problem
 
 
+def _employee_row(intern, hours, certificate):
+    """Everything the Employees page shows for one person."""
+    weeks = {entry._week: format_hours(entry._centihours) for entry in hours}
+    total = sum(entry._centihours for entry in hours)
+    uploader = User.by_uuid(intern._uploaded_by) if intern._uploaded_by else None
+    row = {**intern.read(), "weeks": weeks, "totalHours": format_hours(total), "totalCentihours": total,
+           "uploadedBy": uploader.name if uploader else None}
+    if certificate:
+        row["certificate"] = {**certificate.read(), "issuedOn": _local_date(certificate._issued_at),
+                              "url": url_for('employees_certificate_file', intern_id=intern.id,
+                                             certificate_id=certificate.id)}
+    return row
+
+
 @app.route('/interns')
 @login_required
-@admin_required
-@ip_allowlist()
 def interns_console():
-    """The Interns page: everyone added, their letter, and whether the welcome email went out."""
-    rows = []
-    for intern in Intern.query.order_by(Intern._created_at.desc()).all():
-        uploader = User.by_uuid(intern._uploaded_by) if intern._uploaded_by else None
-        rows.append({**intern.read(), "uploadedBy": uploader.name if uploader else None})
-    return render_template("interns.html", interns=rows, stats=_system_stats())
+    """The page's old address."""
+    return redirect(url_for('employees_console'))
 
 
-@app.route('/interns', methods=['POST'])
+@app.route('/employees')
 @login_required
 @admin_required
 @ip_allowlist()
-def interns_add():
-    """Add an intern. With their signed letter (PDF) the welcome email goes out now;
+def employees_console():
+    """The Employees page: everyone added, their onboarding letter and status, the
+    hours certified each week, and their latest certification letter."""
+    hours_by_person, latest_certificate = {}, {}
+    for entry in InternHours.query.order_by(InternHours._week).all():
+        hours_by_person.setdefault(entry._intern_id, []).append(entry)
+    for certificate in InternCertificate.query.order_by(InternCertificate._issued_at).all():
+        latest_certificate[certificate._intern_id] = certificate
+    rows = [_employee_row(intern, hours_by_person.get(intern.id, []), latest_certificate.get(intern.id))
+            for intern in Intern.query.order_by(Intern._created_at.desc()).all()]
+    return render_template("interns.html", employees=rows, max_week=MAX_WEEK,
+                           max_hours=MAX_WEEKLY_HOURS, stats=_system_stats())
+
+
+@app.route('/employees', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_add():
+    """Add an employee. With their signed letter (PDF) the welcome email goes out now;
     without it they wait on the list until the letter is uploaded on their row."""
     import re as _re
     if not _same_origin():
         return jsonify({'error': 'Request refused.'}), 403
     name = (request.form.get('name') or '').strip()[:120]
     email = (request.form.get('email') or '').strip().lower()
+    role = (request.form.get('role') or '').strip()[:80] or DEFAULT_ROLE
     letter = request.files.get('letter')
     if not name:
-        return jsonify({'error': "Enter the intern's name."}), 400
+        return jsonify({'error': "Enter the employee's name."}), 400
     if not _re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email) or len(email) > 255:
         return jsonify({'error': 'Enter a valid email address.'}), 400
     data = None
@@ -622,7 +691,7 @@ def interns_add():
     if Intern.query.filter(db.func.lower(Intern._email) == email).first():
         return jsonify({'error': f'{email} is already on the list.'}), 409
 
-    intern = Intern(_name=name, _email=email, _uploaded_by=current_user.uuid)
+    intern = Intern(_name=name, _email=email, _role=role, _uploaded_by=current_user.uuid)
     db.session.add(intern)
     db.session.flush()
     if data is not None:
@@ -641,18 +710,18 @@ def interns_add():
                     'emailed': False}), 201
 
 
-@app.route('/interns/<intern_id>/letter', methods=['POST'])
+@app.route('/employees/<intern_id>/letter', methods=['POST'])
 @login_required
 @admin_required
 @ip_allowlist()
-def interns_upload_letter(intern_id):
-    """Upload the signed letter to an intern already on the list. If they haven't had
-    the welcome email yet it goes out now and they show as processed."""
+def employees_upload_letter(intern_id):
+    """Upload the signed onboarding letter to someone already on the list. If they
+    haven't had the welcome email yet it goes out now and they show as processed."""
     if not _same_origin():
         return jsonify({'error': 'Request refused.'}), 403
     intern = _intern_or_404(intern_id)
     if intern is None:
-        return jsonify({'error': 'No such intern.'}), 404
+        return jsonify({'error': 'No such employee.'}), 404
     if intern._letter_path:
         return jsonify({'error': f'{intern._name} already has a signed letter on file.'}), 409
     letter = request.files.get('letter')
@@ -676,44 +745,237 @@ def interns_upload_letter(intern_id):
                     'emailed': False}), 200
 
 
-@app.route('/interns/<intern_id>/letter')
+@app.route('/employees/<intern_id>/letter')
 @login_required
 @admin_required
 @ip_allowlist()
-def interns_letter(intern_id):
-    """Open an intern's signed onboarding letter (admins only)."""
-    from flask import send_file
+def employees_letter(intern_id):
+    """Open an employee's signed onboarding letter (admins only)."""
     intern = _intern_or_404(intern_id)
-    if intern is None or not intern._letter_path:
+    if intern is None:
         abort(404)
-    path = os.path.realpath(os.path.join(app.instance_path, intern._letter_path))
-    root = os.path.realpath(os.path.join(app.instance_path, "interns"))
-    if not path.startswith(root + os.sep) or not os.path.isfile(path):
-        abort(404)
-    response = send_file(path, mimetype="application/pdf", as_attachment=False,
-                         download_name=intern._letter_filename or "onboarding-letter.pdf")
-    response.headers["Cache-Control"] = "no-store"
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    return response
+    return _send_private_pdf(intern._letter_path, intern._letter_filename or "onboarding-letter.pdf")
 
 
-@app.route('/interns/<intern_id>/resend', methods=['POST'])
+@app.route('/employees/<intern_id>/resend', methods=['POST'])
 @login_required
 @admin_required
 @ip_allowlist()
-def interns_resend(intern_id):
+def employees_resend(intern_id):
     """Send the welcome email again."""
     if not _same_origin():
         return jsonify({'error': 'Request refused.'}), 403
     intern = _intern_or_404(intern_id)
     if intern is None:
-        return jsonify({'error': 'No such intern.'}), 404
+        return jsonify({'error': 'No such employee.'}), 404
     if not intern._letter_path:   # the email says their letter has been processed
         return jsonify({'error': 'Upload their signed letter first. The welcome email goes out then.'}), 400
     ok, problem = _send_intern_welcome(intern)
     if ok:
         return jsonify({'message': f'Welcome email sent to {intern._email}.'}), 200
     return jsonify({'error': f"The email didn't send: {problem}"}), 502
+
+
+def _parse_hours(raw):
+    """'12.5' → (1250, None); a problem to show otherwise. Hundredths of an hour."""
+    from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+    text = str(raw if raw is not None else "").strip()
+    if not text:
+        return None, "Enter the hours worked."
+    try:
+        value = Decimal(text)
+    except InvalidOperation:
+        return None, "Enter the hours as a number, like 12 or 12.5."
+    if not value.is_finite():
+        return None, "Enter the hours as a number, like 12 or 12.5."
+    if value < 0:
+        return None, "Hours can't be negative."
+    if value > MAX_WEEKLY_HOURS:
+        return None, f"A week has at most {MAX_WEEKLY_HOURS} hours."
+    return int((value * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)), None
+
+
+@app.route('/employees/<intern_id>/hours', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_save_hours(intern_id):
+    """Certify an employee's hours for one week (1–30) and email them the
+    certification. Saving a week already logged updates it; 0 clears a week
+    logged by mistake (no email)."""
+    from api import mailer
+    from api.email_templates import hours_certified
+    from model.base import utcnow
+    if not _same_origin():
+        return jsonify({'error': 'Request refused.'}), 403
+    intern = _intern_or_404(intern_id)
+    if intern is None:
+        return jsonify({'error': 'No such employee.'}), 404
+    body = request.get_json(silent=True) or {}
+    try:
+        week = int(body.get('week'))
+    except (TypeError, ValueError):
+        week = 0
+    if not 1 <= week <= MAX_WEEK:
+        return jsonify({'error': f'Choose a week from 1 to {MAX_WEEK}.'}), 400
+    centihours, problem = _parse_hours(body.get('hours'))
+    if problem:
+        return jsonify({'error': problem}), 400
+
+    entry = InternHours.query.filter_by(_intern_id=intern.id, _week=week).first()
+
+    def payload(message, emailed):
+        hours = intern.hours()
+        return {'message': message, 'emailed': emailed, 'week': week,
+                'weeks': {e._week: format_hours(e._centihours) for e in hours},
+                'totalHours': format_hours(sum(e._centihours for e in hours))}
+
+    if centihours == 0:
+        if entry is None:
+            return jsonify({'error': 'Enter more than 0 hours.'}), 400
+        db.session.delete(entry)
+        db.session.commit()
+        AuditLog.record(current_user.uuid, "intern_hours_cleared", True, target_type="intern",
+                        target_id=intern.id, week=week)
+        return jsonify(payload(f'Week {week} cleared for {intern._name}. No email sent.', None)), 200
+    if entry is not None and entry._centihours == centihours:
+        return jsonify(payload(f'Week {week} is already certified at {format_hours(centihours)} hours. '
+                               'Nothing changed.', None)), 200
+
+    updated = entry is not None
+    if entry is None:
+        entry = InternHours(_intern_id=intern.id, _week=week)
+        db.session.add(entry)
+    entry._centihours = centihours
+    entry._certified_by = current_user.uuid
+    entry._certified_at = utcnow()
+    db.session.commit()
+
+    total = intern.total_centihours()
+    subject, text, html = hours_certified(
+        intern._name, week, format_hours(centihours), format_hours(total), _local_date(entry._certified_at),
+        CERT_SIGNER_NAME, CERT_SIGNER_TITLE, updated=updated)
+    ok, problem = mailer.send_now(intern._email, subject, text, html, kind="hours_certified",
+                                  reply_to=INTERN_REPLY_TO)
+    entry._email_sent_at = utcnow() if ok else entry._email_sent_at
+    entry._email_error = None if ok else (problem or "The email couldn't be sent.")[:255]
+    db.session.commit()
+    AuditLog.record(current_user.uuid, "intern_hours_certified", True, target_type="intern", target_id=intern.id,
+                    week=week, hours=format_hours(centihours), emailed=bool(ok))
+
+    saved = f'Week {week} saved: {format_hours(centihours)} hours (total {format_hours(total)}).'
+    if ok:
+        return jsonify(payload(f'{saved} Certification emailed to {intern._email}.', True)), 200
+    return jsonify(payload(f"{saved} The certification email didn't send: {problem}", False)), 200
+
+
+def _certificate_pdf(intern, number, issued_on):
+    from api.certificate_pdf import build_certificate_pdf
+    hours = intern.hours()
+    pdf = build_certificate_pdf(
+        name=intern._name, role=intern.role, total_hours=format_hours(sum(e._centihours for e in hours)),
+        weeks=[(e._week, format_hours(e._centihours)) for e in hours], issued_on=issued_on, number=number,
+        signer_name=CERT_SIGNER_NAME, signer_title=CERT_SIGNER_TITLE, contact_email=CERT_CONTACT,
+        logo_path=os.path.join(app.root_path, "static", "assets", "flyby-logo.png"))
+    return pdf, hours
+
+
+def _certificate_filename(intern):
+    import re as _re
+    safe = _re.sub(r"[^A-Za-z0-9 .'-]+", "", intern._name).strip() or "Employee"
+    return f"Flyby AI Work Experience Certificate - {safe}.pdf"
+
+
+@app.route('/employees/<intern_id>/certificate/preview')
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_certificate_preview(intern_id):
+    """The certification letter as it would be issued right now. Nothing is stored or sent."""
+    intern = _intern_or_404(intern_id)
+    if intern is None:
+        abort(404)
+    if intern.total_centihours() <= 0:
+        return "Log at least one week of hours first, then preview the letter.", 400
+    pdf, _hours = _certificate_pdf(intern, "PREVIEW (not issued)", _local_date())
+    response = app.response_class(pdf, mimetype="application/pdf")
+    response.headers["Content-Disposition"] = 'inline; filename="certificate-preview.pdf"'
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@app.route('/employees/<intern_id>/certificate', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_issue_certificate(intern_id):
+    """Issue a work-experience certification letter for the hours certified so far:
+    build the PDF, keep it on record and email it to the employee as an attachment."""
+    import secrets
+    from api import mailer
+    from api.email_templates import certificate_issued
+    from model.base import utcnow
+    if not _same_origin():
+        return jsonify({'error': 'Request refused.'}), 403
+    intern = _intern_or_404(intern_id)
+    if intern is None:
+        return jsonify({'error': 'No such employee.'}), 404
+    total = intern.total_centihours()
+    if total <= 0:
+        return jsonify({'error': 'Log at least one week of hours first.'}), 400
+
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    number = None
+    for _attempt in range(5):
+        candidate = "FLY-WX-" + "".join(secrets.choice(alphabet) for _ in range(6))
+        if not InternCertificate.query.filter_by(_number=candidate).first():
+            number = candidate
+            break
+    if number is None:
+        return jsonify({'error': "Couldn't make a certificate number. Try again."}), 500
+
+    issued_at = utcnow()
+    issued_on = _local_date(issued_at)
+    pdf, hours = _certificate_pdf(intern, number, issued_on)
+    certificate = InternCertificate(_number=number, _intern_id=intern.id, _role=intern.role,
+                                    _total_centihours=total, _weeks_logged=len(hours),
+                                    _issued_by=current_user.uuid, _issued_at=issued_at)
+    path = _private_write(os.path.join(app.instance_path, "interns", intern.id, "certificates"), f"{number}.pdf", pdf)
+    certificate._file_path = os.path.relpath(path, app.instance_path)
+    db.session.add(certificate)
+    db.session.commit()
+
+    subject, text, html = certificate_issued(intern._name, intern.role, format_hours(total), len(hours), issued_on,
+                                             number, CERT_SIGNER_NAME, CERT_SIGNER_TITLE)
+    ok, problem = mailer.send_now(intern._email, subject, text, html, kind="certificate_issued",
+                                  reply_to=INTERN_REPLY_TO,
+                                  attachments=[(_certificate_filename(intern), pdf, "application/pdf")])
+    certificate._email_sent_at = utcnow() if ok else None
+    certificate._email_error = None if ok else (problem or "The email couldn't be sent.")[:255]
+    db.session.commit()
+    AuditLog.record(current_user.uuid, "intern_certificate_issued", True, target_type="intern", target_id=intern.id,
+                    number=number, hours=format_hours(total), emailed=bool(ok))
+
+    url = url_for('employees_certificate_file', intern_id=intern.id, certificate_id=certificate.id)
+    result = {'number': number, 'url': url, 'issuedOn': issued_on, 'totalHours': format_hours(total), 'emailed': bool(ok)}
+    if ok:
+        return jsonify({**result, 'message': f'Certification letter {number} ({format_hours(total)} hours) '
+                                             f'emailed to {intern._email}.'}), 200
+    return jsonify({**result, 'message': f"Letter {number} was made, but the email didn't send: {problem}"}), 200
+
+
+@app.route('/employees/<intern_id>/certificates/<certificate_id>')
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_certificate_file(intern_id, certificate_id):
+    """Open a certification letter that was issued (the exact PDF that was emailed)."""
+    certificate = db.session.get(InternCertificate, certificate_id)
+    intern = _intern_or_404(intern_id)
+    if certificate is None or intern is None or certificate._intern_id != intern.id:
+        abort(404)
+    return _send_private_pdf(certificate._file_path, _certificate_filename(intern))
 
 
 @app.route('/companies/<company_id>/<decision>', methods=['POST'])
@@ -1196,6 +1458,10 @@ with app.app_context():
         ensureSsoColumns()
     except Exception as e:
         print(f"Sign-in portal column init: {e}")
+    try:
+        ensureInternColumns()
+    except Exception as e:
+        print(f"Employee column init: {e}")
     try:
         initUsers()
         initCompanies()

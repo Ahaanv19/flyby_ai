@@ -36,7 +36,7 @@ Run these in Cockpit, after `cd ~/flyby_ai`.
 | Back up the database | `sudo sqlite3 instance/volumes/flyby.db ".backup instance/volumes/flyby-backup.db"` |
 | Open the database | `sudo sqlite3 instance/volumes/flyby.db` (`.quit` to leave) |
 | Portal logins | `docker exec -it flyby-backend python /sso_admin.py list` (also `link`, `reset`, `unlink`) |
-| Interns | Console → **Interns**: add name and email, then **Upload signed letter** (PDF) on their row when it comes back; the welcome email goes out automatically and they show as Processed (or attach the letter when adding). Letters are kept in `~/flyby_ai/instance/interns/` on the server (survives rebuilds, never in git) |
+| Employees | Console → **Employees** (old /interns link redirects): add name, email and role, then **Upload signed letter** (PDF) on their row; the welcome email goes out and they show as Processed. Under each person: pick a week (1–30), enter hours, **Save hours** (emails them a certification; 0 clears a week), and **Generate Certification Letter** (PDF emailed as an attachment; **Preview letter** sends nothing). Letters and issued certificates are kept in `~/flyby_ai/instance/interns/` (survives rebuilds, never in git) |
 | Check disk space | `df -h /`; free space with `docker image prune -f` |
 
 These run on their own:

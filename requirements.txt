@@ -33,3 +33,8 @@ gunicorn
 
 # SSO portal for @flybyai.net Google accounts: signs SAML responses (api/sso_portal.py)
 signxml>=4.0,<5
+
+# Work-experience certification letters (PDF) on the console's Employees page
+# (api/certificate_pdf.py). Pillow lets ReportLab place the PNG wordmark.
+reportlab>=4.2,<5
+pillow

@@ -56,6 +56,10 @@
         border: 1px solid var(--fly-border);
     }
     .fly-signout:hover { color: var(--fly-text); background: rgba(255, 255, 255, .06); }
+    /* Keep the bar on one line: a long account email shortens instead of wrapping the menu. */
+    .fly-brand, .fly-nav-links a, .fly-signout, .fly-user-name { white-space: nowrap; }
+    .fly-user > div { min-width: 0; }
+    .fly-user-sub { display: block; max-width: 15rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
     @media (max-width: 640px) {
         .fly-nav-links { display: none; }
@@ -78,7 +82,7 @@
             {% if current_user.is_authenticated and current_user.is_admin() %}
                 <a href="{{ url_for('utable') }}">Accounts</a>
                 <a href="{{ url_for('companies_console') }}">Companies{% if pending_portals %} <span class="fly-count">{{ pending_portals }}</span>{% endif %}</a>
-                <a href="{{ url_for('interns_console') }}">Interns</a>
+                <a href="{{ url_for('employees_console') }}">Employees</a>
             {% endif %}
             <a href="{{ url_for('health') }}">Health</a>
         </div>

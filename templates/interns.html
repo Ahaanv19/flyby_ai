@@ -1,20 +1,22 @@
 {% extends "layouts/base.html" %}
-{% set project = "Interns" %}
+{% set project = "Employees" %}
 
 {#
-  The intern portal (Flyby admins only).
+  The Employees page (Flyby admins only).
 
-  Add an intern with their name and email. When their signed onboarding letter
-  (PDF) is uploaded, with the entry or later on their row, it is stored
+  Add an employee with their name, email and role. When their signed onboarding
+  letter (PDF) is uploaded, with the entry or later on their row, it is stored
   privately on the server, the welcome email goes out on its own and they show
-  as processed. More intern tools can be added here later.
+  as processed. Under each person, admins certify hours week by week (each save
+  emails them a certification) and issue a work-experience certification
+  letter (PDF, emailed as an attachment).
 #}
 
 {% block style %}
 <style>
   .fly-head { display: flex; align-items: flex-end; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.6rem; }
   .fly-head h1 { font-size: 1.8rem; font-weight: 800; letter-spacing: -.02em; margin: 0 0 .25rem; }
-  .fly-head p { color: var(--fly-muted); margin: 0; font-size: .93rem; max-width: 64ch; }
+  .fly-head p { color: var(--fly-muted); margin: 0; font-size: .93rem; max-width: 66ch; }
   .fly-section-title {
     font-size: .76rem; font-weight: 800; letter-spacing: .07em; text-transform: uppercase;
     color: var(--fly-muted); margin: 1.8rem 0 .7rem;
@@ -22,24 +24,25 @@
 
   .fly-add { padding: 1.2rem 1.25rem; }
   .fly-add h2 { font-size: 1.02rem; font-weight: 800; margin: 0 0 .25rem; }
-  .fly-add > p { color: var(--fly-muted); font-size: .86rem; margin: 0 0 1rem; max-width: 70ch; }
-  .fly-add form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.4fr) auto; gap: .6rem; align-items: end; }
+  .fly-add > p { color: var(--fly-muted); font-size: .86rem; margin: 0 0 1rem; max-width: 72ch; }
+  .fly-add form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) minmax(0, .75fr) minmax(0, 1.35fr) auto; gap: .6rem; align-items: end; }
   .fly-add label { display: grid; gap: .32rem; font-size: .72rem; font-weight: 700; color: var(--fly-muted);
                    text-transform: uppercase; letter-spacing: .05em; }
-  .fly-add input[type=text], .fly-add input[type=email] {
+  .fly-field {
     padding: .55rem .7rem; border-radius: 9px; font: inherit; font-size: .9rem; text-transform: none; letter-spacing: 0;
     color: var(--fly-text); background: rgba(255, 255, 255, .04); border: 1px solid var(--fly-border);
   }
+  .fly-add .fly-field, .fly-add input[type=file] { width: 100%; min-width: 0; box-sizing: border-box; }
   .fly-add input[type=file] { font: inherit; font-size: .84rem; color: var(--fly-muted); text-transform: none; letter-spacing: 0;
                               padding: .42rem .5rem; border: 1px dashed var(--fly-border-strong); border-radius: 9px; }
-  .fly-add input:focus { outline: 2px solid var(--fly-cta); outline-offset: 1px; }
+  .fly-field:focus, .fly-add input:focus { outline: 2px solid var(--fly-cta); outline-offset: 1px; }
   .fly-add input[type=file]::file-selector-button {
     margin-right: .6rem; padding: .32rem .7rem; border-radius: 7px; cursor: pointer;
     font: inherit; font-size: .8rem; font-weight: 700; color: var(--fly-text);
     background: rgba(255, 255, 255, .08); border: 1px solid var(--fly-border);
   }
   .fly-add input[type=file]::file-selector-button:hover { background: rgba(255, 255, 255, .14); }
-  @media (max-width: 900px) { .fly-add form { grid-template-columns: 1fr; } }
+  @media (max-width: 1000px) { .fly-add form { grid-template-columns: 1fr; } }
 
   .fly-act {
     padding: .5rem .9rem; border-radius: 9px; cursor: pointer;
@@ -53,15 +56,18 @@
   .fly-act:focus-visible { outline: 2px solid var(--fly-cta); outline-offset: 2px; }
 
   .fly-table-wrap { padding: .35rem; overflow-x: auto; }
-  table.fly-table { width: 100%; border-collapse: collapse; font-size: .89rem; min-width: 760px; }
+  table.fly-table { width: 100%; border-collapse: collapse; font-size: .89rem; min-width: 900px; }
   table.fly-table thead th {
     text-align: left; padding: .8rem 1rem; color: var(--fly-muted); font-size: .74rem; font-weight: 700;
     text-transform: uppercase; letter-spacing: .06em; border-bottom: 1px solid var(--fly-border); white-space: nowrap;
   }
-  table.fly-table tbody td { padding: .85rem 1rem; border-bottom: 1px solid rgba(148, 163, 184, .08); vertical-align: middle; }
-  table.fly-table tbody tr:last-child td { border-bottom: none; }
-  .fly-person .nm { font-weight: 700; }
+  table.fly-table tbody td { padding: .85rem 1rem .55rem; vertical-align: middle; }
+  table.fly-table tbody tr.fly-hours-row td { padding: 0 1rem .95rem; border-bottom: 1px solid rgba(148, 163, 184, .1); }
+  table.fly-table tbody tr.fly-hours-row:last-child td { border-bottom: none; }
+  .fly-person .nm { font-weight: 700; display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
   .fly-person .em { color: var(--fly-muted); font-size: .82rem; }
+  .fly-chip { font-size: .68rem; font-weight: 700; letter-spacing: .04em; padding: .12rem .45rem; border-radius: 999px;
+              color: #bfdbfe; background: rgba(64, 132, 229, .16); border: 1px solid rgba(64, 132, 229, .35); }
   .fly-dim { color: var(--fly-muted); font-size: .82rem; }
   .fly-letter { color: var(--fly-cta); font-weight: 700; text-decoration: none; }
   .fly-letter:hover { text-decoration: underline; }
@@ -70,9 +76,35 @@
   .fly-bad { color: #fecaca; font-weight: 700; }
   .fly-empty { padding: 1.4rem 1.25rem; color: var(--fly-muted); font-size: .9rem; }
 
+  /* The hours bar under each employee. */
+  .fly-hours {
+    display: flex; align-items: center; gap: .55rem; flex-wrap: wrap;
+    padding: .6rem .7rem; border-radius: 11px; background: rgba(255, 255, 255, .025); border: 1px solid var(--fly-border);
+  }
+  .fly-hours-label { font-size: .7rem; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; color: var(--fly-muted); margin-right: .15rem; }
+  .fly-hours select.fly-field { padding: .42rem .55rem; font-size: .85rem; min-width: 9.5rem; }
+  .fly-hours select.fly-field option { color: #0f172a; }
+  .fly-hours-input { display: flex; align-items: center; gap: .3rem; }
+  .fly-hours-input input.fly-field { width: 5.6rem; padding: .42rem .55rem; font-size: .85rem; font-variant-numeric: tabular-nums; }
+  .fly-hours-input span { color: var(--fly-muted); font-size: .82rem; }
+  .fly-hours .fly-act { padding: .42rem .8rem; font-size: .82rem; }
+  .fly-total {
+    display: inline-flex; align-items: baseline; gap: .35rem; padding: .32rem .7rem; border-radius: 999px;
+    font-size: .78rem; color: var(--fly-muted); background: rgba(64, 132, 229, .12); border: 1px solid rgba(64, 132, 229, .3);
+  }
+  .fly-total b { color: #e0edff; font-size: .95rem; font-variant-numeric: tabular-nums; }
+  .fly-hours-sep { width: 1px; align-self: stretch; background: var(--fly-border); margin: 0 .2rem; }
+  .fly-grow { flex: 1 1 auto; }
+  .fly-preview { color: var(--fly-muted); font-size: .8rem; font-weight: 700; text-decoration: none; }
+  .fly-preview:hover { color: var(--fly-text); text-decoration: underline; }
+  .fly-preview[aria-disabled="true"] { pointer-events: none; opacity: .4; }
+  .fly-hours-meta { margin: .4rem .2rem 0; font-size: .78rem; color: var(--fly-muted); }
+  .fly-hours-meta a { color: var(--fly-cta); font-weight: 700; text-decoration: none; }
+  .fly-hours-meta a:hover { text-decoration: underline; }
+
   #fly-toast {
     position: fixed; bottom: 1.4rem; left: 50%; transform: translateX(-50%) translateY(1.5rem);
-    padding: .8rem 1.2rem; border-radius: 12px; max-width: min(92vw, 560px);
+    padding: .8rem 1.2rem; border-radius: 12px; max-width: min(92vw, 600px);
     font-size: .89rem; font-weight: 700; color: var(--fly-text);
     background: rgba(17, 26, 46, .96); border: 1px solid var(--fly-border-strong);
     box-shadow: 0 20px 44px -20px rgba(0, 0, 0, .9);
@@ -80,6 +112,7 @@
   }
   #fly-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
   #fly-toast.err { border-color: rgba(248, 113, 113, .5); color: #fecaca; }
+  @media (prefers-reduced-motion: reduce) { #fly-toast { transition: none; } }
 </style>
 {% endblock %}
 
@@ -87,64 +120,100 @@
 <div class="fly-wrap">
   <div class="fly-head">
     <div>
-      <h1>Interns</h1>
-      <p>Add an intern, then upload their signed onboarding letter when it comes back. The letter is kept privately
-         here, the welcome email goes out to them automatically, and they show as processed.</p>
+      <h1>Employees</h1>
+      <p>Add an employee, then upload their signed onboarding letter when it comes back: the welcome email goes out
+         automatically and they show as processed. Certify their hours each week and issue a work experience
+         certification letter whenever they need one.</p>
     </div>
   </div>
 
   <section class="fly-panel fly-add" aria-labelledby="fly-add-title">
-    <h2 id="fly-add-title">Add an intern</h2>
+    <h2 id="fly-add-title">Add an employee</h2>
     <p>Attach the signed letter now to send the "Welcome to the Flyby AI team" email right away, or leave it off and
        upload it on their row later. The email comes from ahaan@flybyai.net, points them to Ahaan as their supervisor,
        and their replies go to ahaan@flybyai.net.</p>
-    <form id="intern-form" onsubmit="return addIntern(event)">
-      <label>Name<input type="text" name="name" maxlength="120" autocomplete="off" required></label>
-      <label>Email<input type="email" name="email" autocomplete="off" required></label>
+    <form id="employee-form" onsubmit="return addEmployee(event)">
+      <label>Name<input class="fly-field" type="text" name="name" maxlength="120" autocomplete="off" required></label>
+      <label>Email<input class="fly-field" type="email" name="email" autocomplete="off" required></label>
+      <label>Role<input class="fly-field" type="text" name="role" maxlength="80" autocomplete="off" value="Intern" required></label>
       <label>Signed onboarding letter (PDF, optional)<input type="file" name="letter" accept="application/pdf,.pdf"></label>
-      <button class="fly-act primary" type="submit">Add intern</button>
+      <button class="fly-act primary" type="submit">Add employee</button>
     </form>
   </section>
 
-  <div class="fly-section-title">Interns · {{ interns | length }}</div>
-  {% if interns %}
+  <div class="fly-section-title">Employees · {{ employees | length }}</div>
+  {% if employees %}
   <div class="fly-panel fly-table-wrap">
     <table class="fly-table">
       <thead>
-        <tr><th>Intern</th><th>Onboarding letter</th><th>Added</th><th>Status</th><th></th></tr>
+        <tr><th>Employee</th><th>Onboarding letter</th><th>Added</th><th>Status</th><th></th></tr>
       </thead>
       <tbody>
-        {% for i in interns %}
+        {% for e in employees %}
         <tr>
-          <td class="fly-person"><div class="nm">{{ i.name }}</div><div class="em">{{ i.email }}</div></td>
+          <td class="fly-person">
+            <div class="nm">{{ e.name }} <span class="fly-chip">{{ e.role }}</span></div>
+            <div class="em">{{ e.email }}</div>
+          </td>
           <td>
-            {% if i.hasLetter %}
-              <a class="fly-letter" href="{{ url_for('interns_letter', intern_id=i.id) }}" target="_blank" rel="noopener">View letter</a>
-              {% if i.letterSize %}<div class="fly-dim">{{ i.letterFilename }} · {{ (i.letterSize / 1024) | round | int }} KB</div>{% endif %}
+            {% if e.hasLetter %}
+              <a class="fly-letter" href="{{ url_for('employees_letter', intern_id=e.id) }}" target="_blank" rel="noopener">View letter</a>
+              {% if e.letterSize %}<div class="fly-dim">{{ e.letterFilename }} · {{ (e.letterSize / 1024) | round | int }} KB</div>{% endif %}
             {% else %}
-              <input type="file" accept="application/pdf,.pdf" hidden id="letter-{{ i.id }}"
-                     data-id="{{ i.id }}" data-name="{{ i.name }}" data-email="{{ i.email }}" data-welcomed="{{ 'yes' if i.emailSentAt else '' }}"
+              <input type="file" accept="application/pdf,.pdf" hidden id="letter-{{ e.id }}"
+                     data-id="{{ e.id }}" data-name="{{ e.name }}" data-email="{{ e.email }}" data-welcomed="{{ 'yes' if e.emailSentAt else '' }}"
                      onchange="uploadLetter(this)">
-              <button class="fly-act" type="button" onclick="document.getElementById('letter-{{ i.id }}').click()">Upload signed letter</button>
+              <button class="fly-act" type="button" onclick="document.getElementById('letter-{{ e.id }}').click()">Upload signed letter</button>
             {% endif %}
           </td>
-          <td><time data-local datetime="{{ i.createdAt }}">{{ i.createdAt[:10] if i.createdAt else '' }}</time>{% if i.uploadedBy %}<div class="fly-dim">by {{ i.uploadedBy }}</div>{% endif %}</td>
+          <td><time data-local datetime="{{ e.createdAt }}">{{ e.createdAt[:10] if e.createdAt else '' }}</time>{% if e.uploadedBy %}<div class="fly-dim">by {{ e.uploadedBy }}</div>{% endif %}</td>
           <td>
-            {% if not i.hasLetter %}
+            {% if not e.hasLetter %}
               <span class="fly-wait">Waiting for signed letter</span>
-            {% elif i.processed %}
+            {% elif e.processed %}
               <span class="fly-ok">Processed</span>
-              <div class="fly-dim">Welcome email sent <time data-local datetime="{{ i.emailSentAt }}">{{ i.emailSentAt[:10] }}</time>{% if i.emailsSent > 1 %} · {{ i.emailsSent }} times{% endif %}</div>
-            {% elif i.emailError %}
-              <span class="fly-bad">Letter received · email not sent</span><div class="fly-dim">{{ i.emailError }}</div>
+              <div class="fly-dim">Welcome email sent <time data-local datetime="{{ e.emailSentAt }}">{{ e.emailSentAt[:10] }}</time>{% if e.emailsSent > 1 %} · {{ e.emailsSent }} times{% endif %}</div>
+            {% elif e.emailError %}
+              <span class="fly-bad">Letter received · email not sent</span><div class="fly-dim">{{ e.emailError }}</div>
             {% else %}
               <span class="fly-wait">Letter received · email not sent yet</span>
             {% endif %}
           </td>
           <td style="text-align:right;">
-            {% if i.hasLetter %}
-            <button class="fly-act" data-id="{{ i.id }}" data-name="{{ i.name }}" data-email="{{ i.email }}" onclick="resendWelcome(this)">Resend email</button>
+            {% if e.hasLetter %}
+            <button class="fly-act" data-id="{{ e.id }}" data-name="{{ e.name }}" data-email="{{ e.email }}" onclick="resendWelcome(this)">Resend email</button>
             {% endif %}
+          </td>
+        </tr>
+        <tr class="fly-hours-row">
+          <td colspan="5">
+            <div class="fly-hours" data-id="{{ e.id }}" data-name="{{ e.name }}" data-email="{{ e.email }}"
+                 data-weeks='{{ e.weeks | tojson }}'>
+              <span class="fly-hours-label">Weekly hours</span>
+              <select class="fly-field fly-week" aria-label="Week for {{ e.name }}">
+                {% for w in range(1, max_week + 1) %}<option value="{{ w }}">Week {{ w }}</option>{% endfor %}
+              </select>
+              <div class="fly-hours-input">
+                <input class="fly-field fly-hours-value" type="number" inputmode="decimal" min="0" max="{{ max_hours }}" step="0.25"
+                       placeholder="0" aria-label="Hours worked by {{ e.name }}">
+                <span>hours</span>
+              </div>
+              <button class="fly-act primary fly-save" type="button">Save hours</button>
+              <span class="fly-total" title="All certified weeks added up">Total <b class="fly-total-value">{{ e.totalHours }}</b> h</span>
+              <span class="fly-grow"></span>
+              <a class="fly-preview" href="{{ url_for('employees_certificate_preview', intern_id=e.id) }}" target="_blank" rel="noopener"
+                 aria-disabled="{{ 'false' if e.totalCentihours > 0 else 'true' }}">Preview letter</a>
+              <button class="fly-act fly-cert" type="button" {% if e.totalCentihours <= 0 %}disabled title="Log hours first"{% endif %}>Generate Certification Letter</button>
+            </div>
+            <div class="fly-hours-meta">
+              {% if e.certificate %}
+                Last certification letter: {{ e.certificate.number }} · {{ e.certificate.totalHours }} hours · {{ e.certificate.issuedOn }} ·
+                <a href="{{ e.certificate.url }}" target="_blank" rel="noopener">View PDF</a>
+                {% if e.certificate.emailError %} · <span class="fly-bad">email not sent: {{ e.certificate.emailError }}</span>{% endif %}
+              {% else %}
+                Saving a week emails {{ e.name.split(' ')[0] }} a certification of those hours. Enter 0 to clear a week logged by mistake.
+              {% endif %}
+            </div>
           </td>
         </tr>
         {% endfor %}
@@ -152,7 +221,7 @@
     </table>
   </div>
   {% else %}
-  <div class="fly-panel fly-empty">No interns yet. Add one above.</div>
+  <div class="fly-panel fly-empty">No employees yet. Add one above.</div>
   {% endif %}
 </div>
 
@@ -166,10 +235,27 @@
     toast.classList.toggle('err', Boolean(isError));
     toast.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => toast.classList.remove('show'), 5200);
+    toastTimer = setTimeout(() => toast.classList.remove('show'), 6000);
   }
 
-  async function addIntern(event) {
+  async function postJSON(url, body) {
+    const response = await fetch(url, {
+      method: 'POST', body: body instanceof FormData ? body : JSON.stringify(body || {}),
+      headers: body instanceof FormData ? {} : { 'Content-Type': 'application/json' },
+    });
+    const data = await response.json().catch(() => ({}));
+    return { ok: response.ok, data };
+  }
+
+  // ---- Add an employee -------------------------------------------------------
+  const addForm = document.getElementById('employee-form');
+  function syncAddButton() {
+    const hasFile = addForm.elements['letter'].files.length > 0;
+    addForm.querySelector('button').textContent = hasFile ? 'Add and send welcome email' : 'Add employee';
+  }
+  addForm.elements['letter'].addEventListener('change', syncAddButton);
+
+  async function addEmployee(event) {
     event.preventDefault();
     const form = event.target;
     const file = form.elements['letter'].files[0];
@@ -179,10 +265,8 @@
     const button = form.querySelector('button');
     button.disabled = true; button.textContent = file ? 'Sending…' : 'Adding…';
     try {
-      const body = new FormData(form);
-      const response = await fetch('/interns', { method: 'POST', body });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) { notify(data.error || 'That didn’t work.', true); return false; }
+      const { ok, data } = await postJSON('/employees', new FormData(form));
+      if (!ok) { notify(data.error || 'That didn’t work.', true); return false; }
       notify(data.message || 'Added', data.emailed === false);
       setTimeout(() => window.location.reload(), 1600);
     } catch (err) {
@@ -193,14 +277,7 @@
     return false;
   }
 
-  // The add button says what will happen: with a letter attached the email goes out now.
-  const addForm = document.getElementById('intern-form');
-  function syncAddButton() {
-    const hasFile = addForm.elements['letter'].files.length > 0;
-    addForm.querySelector('button').textContent = hasFile ? 'Add and send welcome email' : 'Add intern';
-  }
-  addForm.elements['letter'].addEventListener('change', syncAddButton);
-
+  // ---- Onboarding letter and welcome email -----------------------------------
   async function uploadLetter(input) {
     const file = input.files[0];
     if (!file) return;
@@ -212,38 +289,26 @@
     if (!confirm(question)) { input.value = ''; return; }
     const button = input.nextElementSibling;
     button.disabled = true; button.textContent = welcomed ? 'Saving…' : 'Sending…';
+    const reset = () => { button.disabled = false; button.textContent = 'Upload signed letter'; input.value = ''; };
     try {
       const body = new FormData();
       body.append('letter', file);
-      const response = await fetch(`/interns/${id}/letter`, { method: 'POST', body });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        notify(data.error || 'That didn’t work.', true);
-        button.disabled = false; button.textContent = 'Upload signed letter'; input.value = '';
-        return;
-      }
+      const { ok, data } = await postJSON(`/employees/${id}/letter`, body);
+      if (!ok) { notify(data.error || 'That didn’t work.', true); reset(); return; }
       notify(data.message || 'Saved', data.emailed === false);
       setTimeout(() => window.location.reload(), 1600);
     } catch (err) {
-      notify('Could not reach the backend.', true);
-      button.disabled = false; button.textContent = 'Upload signed letter'; input.value = '';
+      notify('Could not reach the backend.', true); reset();
     }
   }
-
-  // Show dates in this computer's time zone (they're stored in UTC).
-  document.querySelectorAll('time[data-local]').forEach((el) => {
-    const when = new Date(el.getAttribute('datetime'));
-    if (!isNaN(when)) el.textContent = when.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-  });
 
   async function resendWelcome(button) {
     const { id, name, email } = button.dataset;
     if (!confirm(`Send the welcome email to ${name} (${email}) again?`)) return;
     button.disabled = true;
     try {
-      const response = await fetch(`/interns/${id}/resend`, { method: 'POST' });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok) { notify(data.error || 'That didn’t work.', true); button.disabled = false; return; }
+      const { ok, data } = await postJSON(`/employees/${id}/resend`, {});
+      if (!ok) { notify(data.error || 'That didn’t work.', true); button.disabled = false; return; }
       notify(data.message || 'Sent');
       setTimeout(() => window.location.reload(), 1400);
     } catch (err) {
@@ -251,5 +316,97 @@
       button.disabled = false;
     }
   }
+
+  // ---- Weekly hours and certification letters --------------------------------
+  const MAX_WEEK = {{ max_week }}, MAX_HOURS = {{ max_hours }};
+
+  document.querySelectorAll('.fly-hours').forEach((bar) => {
+    const select = bar.querySelector('.fly-week');
+    const input = bar.querySelector('.fly-hours-value');
+    const save = bar.querySelector('.fly-save');
+    const cert = bar.querySelector('.fly-cert');
+    const preview = bar.querySelector('.fly-preview');
+    const totalOut = bar.querySelector('.fly-total-value');
+    const meta = bar.parentElement.querySelector('.fly-hours-meta');
+    const { id, name, email } = bar.dataset;
+    let weeks = JSON.parse(bar.dataset.weeks || '{}');   // {"4": "12.5", ...}
+
+    function labelWeeks() {
+      [...select.options].forEach((option) => {
+        const logged = weeks[option.value];
+        option.textContent = logged !== undefined ? `Week ${option.value} · ${logged} h` : `Week ${option.value}`;
+      });
+    }
+    function fill() { input.value = weeks[select.value] ?? ''; }   // logged weeks pre-fill
+    function setTotal(total) {
+      totalOut.textContent = total;
+      const any = Number(total) > 0;
+      cert.disabled = !any; cert.title = any ? '' : 'Log hours first';
+      preview.setAttribute('aria-disabled', any ? 'false' : 'true');
+    }
+
+    // Start on the week after the latest one logged.
+    const logged = Object.keys(weeks).map(Number);
+    select.value = String(logged.length ? Math.min(Math.max(...logged) + 1, MAX_WEEK) : 1);
+    labelWeeks(); fill();
+    select.addEventListener('change', fill);
+    input.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); save.click(); } });
+
+    save.addEventListener('click', async () => {
+      const week = select.value, raw = input.value.trim(), previous = weeks[week];
+      if (raw === '' || input.validity.badInput) { notify(`Enter the hours for Week ${week}.`, true); input.focus(); return; }
+      const hours = Number(raw);
+      if (!Number.isFinite(hours)) { notify('Enter the hours as a number, like 12 or 12.5.', true); return; }
+      if (hours < 0) { notify("Hours can't be negative.", true); return; }
+      if (hours > MAX_HOURS) { notify(`A week has at most ${MAX_HOURS} hours.`, true); return; }
+      if (hours === 0 && previous === undefined) { notify('Enter more than 0 hours.', true); return; }
+      if (previous !== undefined && Number(previous) === hours) {
+        notify(`Week ${week} is already certified at ${previous} hours.`); return;
+      }
+      const question = hours === 0
+        ? `Clear Week ${week} for ${name} (logged at ${previous} h)? No email is sent.`
+        : `${previous !== undefined ? `Change Week ${week} from ${previous} to ${raw}` : `Certify ${raw}`} hours `
+          + `${previous !== undefined ? '' : `for Week ${week} `}and email the certification to ${email}?`;
+      if (!confirm(question)) return;
+      save.disabled = true; select.disabled = true; save.textContent = 'Saving…';
+      try {
+        const { ok, data } = await postJSON(`/employees/${id}/hours`, { week: Number(week), hours: raw });
+        if (!ok) { notify(data.error || 'That didn’t work.', true); return; }
+        weeks = data.weeks || {};
+        labelWeeks(); fill(); setTotal(data.totalHours);
+        notify(data.message || 'Saved', data.emailed === false);
+      } catch (err) {
+        notify('Could not reach the backend.', true);
+      } finally {
+        save.disabled = false; select.disabled = false; save.textContent = 'Save hours';
+      }
+    });
+
+    cert.addEventListener('click', async () => {
+      const total = totalOut.textContent;
+      if (!confirm(`Issue a work experience certification letter for ${name} (${total} hours) and email it to ${email}?`)) return;
+      const label = cert.textContent;
+      cert.disabled = true; cert.textContent = 'Generating…';
+      try {
+        const { ok, data } = await postJSON(`/employees/${id}/certificate`, {});
+        if (!ok) { notify(data.error || 'That didn’t work.', true); return; }
+        meta.textContent = `Last certification letter: ${data.number} · ${data.totalHours} hours · ${data.issuedOn} · `;
+        const link = document.createElement('a');
+        link.href = data.url; link.target = '_blank'; link.rel = 'noopener'; link.textContent = 'View PDF';
+        meta.appendChild(link);
+        notify(data.message || 'Letter issued', data.emailed === false);
+      } catch (err) {
+        notify('Could not reach the backend.', true);
+      } finally {
+        cert.disabled = Number(totalOut.textContent) <= 0; cert.textContent = label;
+      }
+    });
+  });
+
+  // Show dates in this computer's time zone (they're stored in UTC).
+  document.querySelectorAll('time[data-local]').forEach((el) => {
+    const when = new Date(el.getAttribute('datetime'));
+    if (!isNaN(when)) el.textContent = when.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  });
 </script>
 {% endblock %}

@@ -445,6 +445,123 @@ def intern_welcome():
     return subject, text, html
 
 
+# ---------------------------------------------------------------------------
+# Employees: work-hour certifications (console Employees page)
+# ---------------------------------------------------------------------------
+
+BRAND_BLUE = "#4084E5"     # the Flyby wordmark colour
+CERT_GREEN = "#166534"
+CERT_GREEN_BG = "#dcfce7"
+PROGRAM = "Work Experience Program"
+
+
+def _banner_page(eyebrow, heading, body_html, footer):
+    """Like ``_page`` but the card opens with a Flyby-blue banner. Kept separate
+    so every other email's layout stays exactly as it is."""
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{escape(heading)}</title></head>
+<body style="margin:0;padding:0;background:{PAPER};">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:{PAPER};">
+<tr><td align="center" style="padding:32px 16px;">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+<tr><td style="padding:0 4px 16px;font-size:17px;font-weight:700;color:{ACCENT};letter-spacing:-0.01em;">{BRAND}</td></tr>
+<tr><td style="background:#ffffff;border:1px solid {LINE};border-radius:14px;overflow:hidden;">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+<tr><td style="background:{BRAND_BLUE};background-image:linear-gradient(135deg,{BRAND_BLUE},{ACCENT});padding:24px 30px 22px;border-radius:14px 14px 0 0;">
+<div style="font-size:11px;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;color:#dbeafe;">{escape(eyebrow)}</div>
+<div style="margin-top:6px;font-size:22px;line-height:1.3;font-weight:700;color:#ffffff;">{escape(heading)}</div>
+</td></tr>
+<tr><td style="padding:24px 30px 26px;">
+{body_html}
+</td></tr>
+</table>
+</td></tr>
+<tr><td style="padding:18px 6px 0;font-size:12px;line-height:1.6;color:{MUTED};">{escape(footer)}</td></tr>
+</table>
+</td></tr></table>
+</body></html>"""
+
+
+def _certified_badge(label="Officially certified"):
+    return (f'<div style="margin:0 0 16px;"><span style="display:inline-block;padding:6px 12px;border-radius:999px;'
+            f'background:{CERT_GREEN_BG};color:{CERT_GREEN};font-size:12px;font-weight:700;letter-spacing:0.06em;'
+            f'text-transform:uppercase;">&#10003; {escape(label)}</span></div>')
+
+
+def _summary_card(title, pairs):
+    """A bordered card of facts with a small title, for certification emails."""
+    rows = "".join(
+        f'<tr><td style="padding:9px 16px;border-top:1px solid {LINE};color:{MUTED};font-size:14px;width:44%;">'
+        f'{escape(str(label))}</td><td style="padding:9px 16px;border-top:1px solid {LINE};color:{INK};'
+        f'font-size:14px;font-weight:700;">{escape(str(value))}</td></tr>'
+        for label, value in pairs if value not in (None, ""))
+    return (f'<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:18px 0 18px;'
+            f'border:1px solid {LINE};border-radius:12px;border-collapse:separate;background:#f8fafc;">'
+            f'<tr><td colspan="2" style="padding:11px 16px;font-size:11px;font-weight:700;letter-spacing:0.12em;'
+            f'text-transform:uppercase;color:{BRAND_BLUE};">{escape(title)}</td></tr>{rows}</table>')
+
+
+def _certified_by(signer_name, signer_title):
+    return (f'<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-top:8px;'
+            f'border-top:1px solid {LINE};"><tr><td style="padding-top:14px;font-size:13px;line-height:1.6;color:{MUTED};">'
+            f'<span style="font-weight:700;color:{INK};">Certified by {BRAND}</span> &middot; {PROGRAM}<br>'
+            f'{escape(signer_name)}, {escape(signer_title)}</td></tr></table>')
+
+
+def _plural_hours(hours):
+    return f"{hours} hour" if hours == "1" else f"{hours} hours"
+
+
+def hours_certified(name, week, hours, total_hours, certified_on, signer_name, signer_title, updated=False):
+    """
+    To an employee when an admin saves their hours for a week on the console's
+    Employees page. ``hours`` / ``total_hours`` are display strings ("12.5");
+    ``certified_on`` is a display date ("December 10, 2026").
+    """
+    subject = (f"Week {week} hours {'updated and ' if updated else ''}certified: {_plural_hours(hours)}")
+    intro = (f"Your hours for Week {week} have been {'updated, ' if updated else ''}processed and officially "
+             f"certified by {BRAND}.")
+    facts = [("Employee", name), ("Week", f"Week {week}"), ("Certified hours", _plural_hours(hours)),
+             ("Total hours to date", _plural_hours(total_hours)), ("Date certified", certified_on)]
+    closing = (f"These hours are now part of your official work experience record with {BRAND}. "
+               "If anything looks wrong, reply to this email.")
+    body = (_certified_badge() + _paragraph(f"Hi {_first_name(name)},") + _paragraph(intro)
+            + _summary_card("Certification summary", facts) + _paragraph(closing, muted=True)
+            + _certified_by(signer_name, signer_title))
+    html = _banner_page(PROGRAM, f"Week {week} hours certified", body,
+                        footer=f"Sent by the {BRAND} team. Reply to this email to reach {signer_name.split()[0]}.")
+    text = "\n".join([
+        f"Hi {_first_name(name)},", "", intro, "",
+        *(f"{label}: {value}" for label, value in facts), "",
+        closing, "",
+        f"Certified by {BRAND} · {PROGRAM}", f"{signer_name}, {signer_title}",
+    ])
+    return subject, text, html
+
+
+def certificate_issued(name, role, total_hours, weeks_logged, issued_on, number, signer_name, signer_title):
+    """To an employee with their work-experience certification letter (PDF) attached."""
+    subject = f"Your {BRAND} work experience certification letter"
+    intro = (f"Attached is your official work experience certification letter from {BRAND}. It certifies "
+             f"{_plural_hours(total_hours)} of work experience completed as of {issued_on}.")
+    facts = [("Employee", name), ("Role", role), ("Total certified hours", _plural_hours(total_hours)),
+             ("Weeks logged", str(weeks_logged)), ("Date issued", issued_on), ("Certificate no.", number)]
+    closing = "Keep the attached PDF as formal proof of your work experience. Reply to this email with any questions."
+    body = (_certified_badge("Certification letter issued") + _paragraph(f"Hi {_first_name(name)},")
+            + _paragraph(intro) + _summary_card("Certificate details", facts) + _paragraph(closing, muted=True)
+            + _certified_by(signer_name, signer_title))
+    html = _banner_page(PROGRAM, "Your certification letter", body,
+                        footer=f"Sent by the {BRAND} team. Reply to this email to reach {signer_name.split()[0]}.")
+    text = "\n".join([
+        f"Hi {_first_name(name)},", "", intro, "",
+        *(f"{label}: {value}" for label, value in facts), "",
+        closing, "",
+        f"Certified by {BRAND} · {PROGRAM}", f"{signer_name}, {signer_title}",
+    ])
+    return subject, text, html
+
+
 def portal_requested(company_name, domain, requester_name, requester_email, console_url):
     """To whoever reviews portals at Flyby: a new request is waiting."""
     subject = f"Company portal to verify: {company_name}"
