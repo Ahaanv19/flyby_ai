@@ -562,6 +562,137 @@ def certificate_issued(name, role, total_hours, weeks_logged, issued_on, number,
     return subject, text, html
 
 
+# ---------------------------------------------------------------------------
+# Employees: portal logins, Google accounts and timesheets
+# ---------------------------------------------------------------------------
+
+def _big_value(label, value):
+    """A labelled value set large, like a Flyby ID someone has to type."""
+    return (f'<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:6px 0 18px;'
+            f'border:1px solid {LINE};border-radius:12px;background:#f8fafc;"><tr><td style="padding:14px 18px;">'
+            f'<div style="font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;'
+            f'color:{BRAND_BLUE};">{escape(label)}</div>'
+            f'<div style="margin-top:4px;font-size:28px;font-weight:700;letter-spacing:0.12em;color:{INK};'
+            f'font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;">{escape(value)}</div>'
+            f'</td></tr></table>')
+
+
+def _steps(items):
+    """A numbered list of steps (the order matters)."""
+    rows = "".join(
+        f'<tr><td style="width:30px;padding:6px 0;vertical-align:top;"><span style="display:inline-block;width:22px;'
+        f'height:22px;border-radius:999px;background:{BRAND_BLUE};color:#ffffff;font-size:12px;font-weight:700;'
+        f'line-height:22px;text-align:center;">{number}</span></td>'
+        f'<td style="padding:7px 0;font-size:15px;line-height:1.5;color:{INK};">{escape(item)}</td></tr>'
+        for number, item in enumerate(items, start=1))
+    return (f'<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin:4px 0 14px;">'
+            f'{rows}</table>')
+
+
+def portal_invite(name, flyby_id, link, sign_in_url, days=7, google_domain="flybyai.net", google_email=None,
+                  console=False):
+    """
+    To an employee's personal email from the Employees page: their Flyby ID and
+    the link to claim their portal login with it. ``google_email``: their Flyby
+    Google account is already linked to the login they're setting up.
+    ``console``: they're an admin, so the login opens the console too.
+    """
+    subject = f"Set up your {BRAND} portal login (Flyby ID {flyby_id})"
+    intro = (f"You've been set up in the {BRAND} employee system. Your Flyby ID is your employee number: use it "
+             "to claim your portal login, the portal ID and password you'll sign in to Flyby with.")
+    steps = [
+        "Open the link below.",
+        f"Enter your Flyby ID, {flyby_id}.",
+        "Choose a portal ID and a password (at least 12 characters). Keep them private.",
+        (f"Sign in any time at {sign_in_url} to open the console and your company profile, where you log your "
+         "weekly hours." if console else
+         f"Sign in any time at {sign_in_url} to open your company profile, where you log your weekly hours "
+         "and see your information."),
+    ]
+    if google_email:
+        google = (f"Your {BRAND} Google account, {google_email}, is already linked: once you're set up, sign in to "
+                  "Google with this same portal ID and password.")
+    else:
+        google = (f"When your @{google_domain} Google account is ready, we'll email you here. You'll sign in to it "
+                  "with this same portal ID and password.")
+    expiry = (f"This link works for {days} days and only once. If it expires, ask Ahaan to send a new one. "
+              "Flyby will never ask you for your password by email.")
+    body = (_paragraph(f"Hi {_first_name(name)},") + _paragraph(intro) + _big_value("Your Flyby ID", flyby_id)
+            + _steps(steps) + _button("Claim my portal login", link) + _paragraph(google)
+            + _paragraph(expiry, muted=True))
+    html = _banner_page("Employee portal", "Claim your portal login", body,
+                        footer=f"Sent by the {BRAND} team. Reply to this email to reach Ahaan.")
+    text = "\n".join([
+        f"Hi {_first_name(name)},", "", intro, "", f"Your Flyby ID: {flyby_id}", "",
+        *(f"{number}. {item}" for number, item in enumerate(steps, start=1)), "",
+        f"Claim your portal login: {link}", "", google, "", expiry,
+    ])
+    return subject, text, html
+
+
+def google_account_ready(name, google_email, portal_id, sign_in_url):
+    """To an employee's personal email once an admin links their @flybyai.net Google account."""
+    subject = f"Your {BRAND} Google account is ready: {google_email}"
+    intro = (f"Your {BRAND} Google account, {google_email}, has been set up and activated, and it's linked to your "
+             "portal login.")
+    steps = [
+        f"Go to accounts.google.com (or Gmail) and enter {google_email}.",
+        "Google sends you to the Flyby sign-in page.",
+        "Sign in with your portal ID and password. That's all: there's no separate Google password.",
+    ]
+    google = ("If Google emailed you a temporary password, you can ignore it. Your portal login is the only one "
+              "you need.")
+    profile = f"Your company profile is still at {sign_in_url}, with the same portal login."
+    body = (_paragraph(f"Hi {_first_name(name)},") + _paragraph(intro)
+            + _summary_card("Your sign-in", [("Flyby Google account", google_email), ("Portal ID", portal_id)])
+            + _steps(steps) + _button("Sign in to Google", "https://accounts.google.com/")
+            + _paragraph(google) + _paragraph(profile, muted=True))
+    html = _banner_page("Employee portal", "Your Flyby Google account is ready", body,
+                        footer=f"Sent by the {BRAND} team. Reply to this email to reach Ahaan.")
+    text = "\n".join([
+        f"Hi {_first_name(name)},", "", intro, "",
+        f"Flyby Google account: {google_email}", f"Portal ID: {portal_id}", "",
+        *(f"{number}. {item}" for number, item in enumerate(steps, start=1)), "",
+        google, "", profile,
+    ])
+    return subject, text, html
+
+
+def hours_submitted(employee_name, week, hours, note, review_url, correction=False, days=(), week_label=None):
+    """To the approver when an employee submits a timecard on their company profile.
+    ``days`` is [(day label, shifts text, day total), ...] for the days worked."""
+    kind = "a corrected timecard for" if correction else "their timecard for"
+    label = week_label or f"Week {week}"
+    subject = f"Approve timecard: {employee_name}, Week {week} ({_plural_hours(hours)})"
+    intro = f"{employee_name} submitted {kind} {label}. It's waiting for your approval."
+    facts = [("Employee", employee_name), ("Week", label), ("Total", _plural_hours(hours)), ("Note", note or None)]
+    after = "Approving certifies the week's total and emails them the certification, as before."
+    body = (_paragraph(intro) + _summary_card("Waiting for approval", facts)
+            + (_summary_card("Day by day", [(day, f"{shifts} · {total}") for day, shifts, total in days]) if days else "")
+            + _button("Review on the Employees page", review_url) + _paragraph(after, muted=True))
+    html = _banner_page(PROGRAM, "Timecard waiting for approval", body,
+                        footer=f"Sent to {BRAND} admins who approve timecards.")
+    text = "\n".join([intro, "", *(f"{name}: {value}" for name, value in facts if value), "",
+                      *(f"{day}: {shifts} ({total})" for day, shifts, total in days), "",
+                      f"Review: {review_url}", "", after])
+    return subject, text, html
+
+
+def hours_declined(name, week, hours, reason, profile_url):
+    """To an employee when an admin declines hours they submitted."""
+    subject = f"Week {week} timecard not approved"
+    intro = (f"Your Week {week} timecard ({_plural_hours(hours)}) wasn't approved, so those hours aren't "
+             "certified yet.")
+    after = "Fix your Week {week} timecard and submit it again from your company profile.".format(week=week)
+    body = (_paragraph(f"Hi {_first_name(name)},") + _paragraph(intro)
+            + _summary_card("Reason", [("From your reviewer", reason)]) + _paragraph(after)
+            + _button("Open my timecard", profile_url))
+    html = _banner_page(PROGRAM, f"Week {week} hours need another look", body,
+                        footer=f"Sent by the {BRAND} team. Reply to this email to reach Ahaan.")
+    text = "\n".join([f"Hi {_first_name(name)},", "", intro, "", f"Reason: {reason}", "", after, profile_url])
+    return subject, text, html
+
+
 def portal_requested(company_name, domain, requester_name, requester_email, console_url):
     """To whoever reviews portals at Flyby: a new request is waiting."""
     subject = f"Company portal to verify: {company_name}"

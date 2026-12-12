@@ -1,0 +1,86 @@
+{% extends "portal/base.html" %}
+{% block title %}Profile{% endblock %}
+{% block style %}
+    .glance { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+    .stat { padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+    .stat small { display: block; font-size: .7rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+    .stat strong { display: block; margin-top: 6px; font-size: 1.5rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .stat span { font-size: .8rem; color: var(--muted); }
+    .stat.wait strong { color: var(--wait); }
+    .doc-list { list-style: none; margin: 0; padding: 0; }
+    .doc-list li { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 12px 0; border-top: 1px solid var(--line); }
+    .doc-list li:first-child { border-top: 0; padding-top: 0; }
+    .doc-list .what { font-weight: 700; font-size: .92rem; }
+    .doc-list .when { display: block; font-size: .8rem; color: var(--muted); margin-top: 2px; }
+    .empty { margin: 0; color: var(--muted); font-size: .9rem; }
+    .cta-row { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-top: 16px; }
+    .cta-row p { margin: 0; font-size: .88rem; color: var(--muted); }
+    @media (max-width: 760px) { .glance { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+{% endblock %}
+{% block main %}
+  <h1>Hi {{ person.firstName }}</h1>
+  <p class="lede">Your Flyby AI company profile: your details, your hours and your documents in one place.</p>
+
+  <section class="card" aria-labelledby="hours-h">
+    <h2 id="hours-h">Hours <a class="btn small" href="/me/timecard">Open my timecard</a></h2>
+    <div class="in">
+      <div class="glance">
+        <div class="stat"><small>Approved total</small><strong>{{ hours.total }}</strong><span>hours</span></div>
+        <div class="stat"><small>Weeks approved</small><strong>{{ hours.weeksApproved }}</strong><span>certified</span></div>
+        <div class="stat {% if hours.waiting %}wait{% endif %}"><small>Waiting</small><strong>{{ hours.waiting }}</strong><span>for approval</span></div>
+        <div class="stat"><small>Drafts</small><strong>{{ hours.drafts }}</strong><span>not submitted</span></div>
+      </div>
+      <div class="cta-row">
+        <p>{% if details.currentWeek %}This is week {{ details.currentWeek }}. Clock in and out on your timecard and submit it when the week is done.{% elif details.startedOn %}Week 1 starts {{ details.startedOn }}.{% else %}Log each week's shifts on your timecard and submit it for approval.{% endif %}</p>
+      </div>
+    </div>
+  </section>
+
+  <div class="cards" style="margin-top:18px">
+    <section class="card" aria-labelledby="job-h">
+      <h2 id="job-h">Job</h2>
+      <div class="in">
+        <dl class="facts">
+          <div><dt>Role</dt><dd>{{ person.role }}</dd></div>
+          <div><dt>Company</dt><dd>Flyby AI</dd></div>
+          <div><dt>Flyby ID</dt><dd class="mono">{{ person.flybyId or '—' }}</dd></div>
+          <div><dt>Start date</dt><dd>{{ details.startedOn or 'Not set yet' }}{% if not details.startedOn %}<span class="hint">Your admin sets this. Your timecard weeks count from it.</span>{% endif %}</dd></div>
+          <div><dt>Onboarding</dt><dd>{% if details.processedOn %}<span class="pill ok">Processed</span> {{ details.processedOn }}{% else %}<span class="pill wait">In progress</span>{% endif %}</dd></div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="me-h">
+      <h2 id="me-h">Personal</h2>
+      <div class="in">
+        <dl class="facts">
+          <div><dt>Full name</dt><dd>{{ person.name }}</dd></div>
+          <div><dt>Personal email</dt><dd>{{ details.email }}</dd></div>
+          <div><dt>Portal ID</dt><dd class="mono">{{ person.portalId or '—' }}</dd></div>
+          <div><dt>Flyby Google</dt><dd>{% if details.googleEmail %}{{ details.googleEmail }}{% else %}Not linked yet<span class="hint">Once your @{{ sso_domain }} Google account is ready, your admin links it and you'll get an email.</span>{% endif %}</dd></div>
+          {% if details.lastLogin %}<div><dt>Last sign-in</dt><dd>{{ details.lastLogin }}</dd></div>{% endif %}
+        </dl>
+      </div>
+    </section>
+  </div>
+
+  <section class="card" aria-labelledby="docs-h">
+    <h2 id="docs-h">Documents</h2>
+    <div class="in">
+      {% if details.hasLetter or certificates %}
+      <ul class="doc-list">
+        {% if details.hasLetter %}
+        <li><span><span class="what">Signed onboarding letter</span><span class="when">PDF</span></span>
+            <a class="btn quiet small" href="/me/letter">Download</a></li>
+        {% endif %}
+        {% for certificate in certificates %}
+        <li><span><span class="what">Certification of hours</span><span class="when">{{ certificate.number }} · {{ certificate.totalHours }} hours · issued {{ certificate.issuedOn }}</span></span>
+            <a class="btn quiet small" href="{{ certificate.url }}">Download</a></li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="empty">No documents yet. Your signed onboarding letter and certification letters show up here.</p>
+      {% endif %}
+    </div>
+  </section>
+{% endblock %}

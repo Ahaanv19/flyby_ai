@@ -4,12 +4,19 @@
 {#
   The Employees page (Flyby admins only).
 
-  Add an employee with their name, email and role. When their signed onboarding
-  letter (PDF) is uploaded, with the entry or later on their row, it is stored
-  privately on the server, the welcome email goes out on its own and they show
-  as processed. Under each person, admins certify hours week by week (each save
-  emails them a certification) and issue a work-experience certification
-  letter (PDF, emailed as an attachment).
+  Add an employee with their name, email and role; they get a Flyby ID. When
+  their signed onboarding letter (PDF) is uploaded, with the entry or later on
+  their row, it is stored privately on the server, the welcome email goes out
+  on its own and they show as processed. Then "Send portal setup link" emails
+  them their Flyby ID and a link to claim a portal login, which opens their
+  company profile (/me). They fill in a weekly timecard there (clock-in and
+  clock-out shifts per day); a submitted week waits under their row with its
+  day-by-day breakdown for Approve (certifies the week and emails them, as
+  before) or Decline (emails them the reason). Their @flybyai.net Google account
+  is linked here once it exists, which emails their personal address. Admins
+  are listed separately with role Admin and have the same company profile; any
+  admin approves any timecard, their own included. Each person's start date
+  is Week 1 of their timecard. Certification letters work as before.
 #}
 
 {% block style %}
@@ -25,7 +32,7 @@
   .fly-add { padding: 1.2rem 1.25rem; }
   .fly-add h2 { font-size: 1.02rem; font-weight: 800; margin: 0 0 .25rem; }
   .fly-add > p { color: var(--fly-muted); font-size: .86rem; margin: 0 0 1rem; max-width: 72ch; }
-  .fly-add form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr) minmax(0, .75fr) minmax(0, 1.35fr) auto; gap: .6rem; align-items: end; }
+  .fly-add form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr) minmax(0, .7fr) minmax(0, .8fr) minmax(0, 1.3fr) auto; gap: .6rem; align-items: end; }
   .fly-add label { display: grid; gap: .32rem; font-size: .72rem; font-weight: 700; color: var(--fly-muted);
                    text-transform: uppercase; letter-spacing: .05em; }
   .fly-field {
@@ -42,7 +49,8 @@
     background: rgba(255, 255, 255, .08); border: 1px solid var(--fly-border);
   }
   .fly-add input[type=file]::file-selector-button:hover { background: rgba(255, 255, 255, .14); }
-  @media (max-width: 1000px) { .fly-add form { grid-template-columns: 1fr; } }
+  .fly-add input[type=date] { color-scheme: dark; }
+  @media (max-width: 1100px) { .fly-add form { grid-template-columns: 1fr; } }
 
   .fly-act {
     padding: .5rem .9rem; border-radius: 9px; cursor: pointer;
@@ -56,12 +64,12 @@
   .fly-act:focus-visible { outline: 2px solid var(--fly-cta); outline-offset: 2px; }
 
   .fly-table-wrap { padding: .35rem; overflow-x: auto; }
-  table.fly-table { width: 100%; border-collapse: collapse; font-size: .89rem; min-width: 900px; }
+  table.fly-table { width: 100%; border-collapse: collapse; font-size: .89rem; min-width: 1020px; }
   table.fly-table thead th {
     text-align: left; padding: .8rem 1rem; color: var(--fly-muted); font-size: .74rem; font-weight: 700;
     text-transform: uppercase; letter-spacing: .06em; border-bottom: 1px solid var(--fly-border); white-space: nowrap;
   }
-  table.fly-table tbody td { padding: .85rem 1rem .55rem; vertical-align: middle; }
+  table.fly-table tbody td { padding: .85rem 1rem .55rem; vertical-align: top; }
   table.fly-table tbody tr.fly-hours-row td { padding: 0 1rem .95rem; border-bottom: 1px solid rgba(148, 163, 184, .1); }
   table.fly-table tbody tr.fly-hours-row:last-child td { border-bottom: none; }
   .fly-person .nm { font-weight: 700; display: flex; align-items: center; gap: .45rem; flex-wrap: wrap; }
@@ -102,6 +110,56 @@
   .fly-hours-meta a { color: var(--fly-cta); font-weight: 700; text-decoration: none; }
   .fly-hours-meta a:hover { text-decoration: underline; }
 
+  .fly-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem; letter-spacing: .06em;
+            color: #dbe7fb; font-variant-numeric: tabular-nums; }
+  .fly-id-label { font-size: .66rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--fly-muted); margin-right: .3rem; }
+  .fly-chip.admin { color: #fde68a; background: rgba(245, 158, 11, .14); border-color: rgba(245, 158, 11, .4); }
+  .fly-stack { display: grid; gap: .3rem; justify-items: start; }
+  .fly-pid { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 700; letter-spacing: .03em; }
+  .fly-link-form { display: flex; gap: .4rem; align-items: center; }
+  .fly-link-form input.fly-field { width: 12.5rem; padding: .42rem .55rem; font-size: .84rem; }
+  .fly-act.small { padding: .32rem .62rem; font-size: .76rem; }
+  .fly-act.danger:hover { border-color: rgba(248, 113, 113, .5); color: #fecaca; }
+  .fly-act.approve { background: rgba(34, 197, 94, .16); border-color: rgba(34, 197, 94, .45); color: #bbf7d0; }
+  .fly-act.approve:hover { background: rgba(34, 197, 94, .26); }
+
+  .fly-pending-banner {
+    display: flex; align-items: center; gap: .7rem; margin: 0 0 1.2rem; padding: .75rem 1rem; border-radius: 12px;
+    background: rgba(245, 158, 11, .1); border: 1px solid rgba(245, 158, 11, .35); color: #fde68a; font-size: .88rem; font-weight: 700;
+  }
+  .fly-pending-banner .fly-count-big { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+  .fly-pending { display: grid; gap: .45rem; margin: 0 0 .55rem; }
+  .fly-pending-item {
+    display: flex; align-items: center; gap: .7rem; flex-wrap: wrap; padding: .55rem .7rem; border-radius: 11px;
+    background: rgba(245, 158, 11, .07); border: 1px solid rgba(245, 158, 11, .3);
+  }
+  .fly-pending-item .what { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .fly-pending-item .note { color: var(--fly-muted); font-size: .82rem; max-width: 52ch; overflow-wrap: anywhere; }
+  .fly-tag { font-size: .66rem; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; padding: .14rem .45rem;
+             border-radius: 999px; color: #0b1220; background: #fbbf24; }
+  .fly-weeks { display: flex; gap: .3rem; flex-wrap: wrap; }
+  .fly-week-chip { font-size: .74rem; font-variant-numeric: tabular-nums; padding: .16rem .5rem; border-radius: 7px;
+                   color: #dbe7fb; background: rgba(255, 255, 255, .05); border: 1px solid var(--fly-border); }
+  .fly-week-chip b { color: #fff; }
+
+  .fly-who { display: flex; gap: .75rem; align-items: flex-start; }
+  .fly-face { width: 40px; height: 40px; flex: none; border-radius: 50%; overflow: hidden; display: grid; place-items: center;
+              font-size: .9rem; font-weight: 800; color: #fff; background: linear-gradient(135deg, #4F7FD0, #7AA2E3);
+              border: 1px solid var(--fly-border-strong); }
+  .fly-face img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .fly-start { margin-top: .3rem; font-size: .8rem; color: var(--fly-muted); display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; }
+  .fly-start b { color: var(--fly-text); font-weight: 700; }
+  .fly-linkish { padding: 0; font: inherit; font-size: .78rem; font-weight: 700; color: var(--fly-cta); background: none; border: 0; cursor: pointer; }
+  .fly-linkish:hover { text-decoration: underline; }
+  .fly-date-form { display: flex; gap: .35rem; align-items: center; margin-top: .35rem; }
+  .fly-date-form[hidden] { display: none; }
+  .fly-date-form input.fly-field { padding: .32rem .45rem; font-size: .8rem; color-scheme: dark; }
+  .fly-card-days { display: grid; gap: .2rem; flex-basis: 100%; margin: .15rem 0 .1rem; padding: .45rem .6rem; border-radius: 9px;
+                   background: rgba(0, 0, 0, .14); font-size: .8rem; font-variant-numeric: tabular-nums; }
+  .fly-card-days div { display: grid; grid-template-columns: 7.5rem minmax(0, 1fr) 4.2rem; gap: .6rem; }
+  .fly-card-days .d { color: var(--fly-muted); font-weight: 700; }
+  .fly-card-days .h { text-align: right; font-weight: 700; color: #e0edff; }
+
   #fly-toast {
     position: fixed; bottom: 1.4rem; left: 50%; transform: translateX(-50%) translateY(1.5rem);
     padding: .8rem 1.2rem; border-radius: 12px; max-width: min(92vw, 600px);
@@ -117,25 +175,103 @@
 {% endblock %}
 
 {% block body %}
+{% macro person_cell(e, chip_class='', chip=None) %}
+          <td class="fly-person">
+            <div class="fly-who">
+              <span class="fly-face">{% if e.hasPhoto %}<img src="{{ url_for('employees_photo', intern_id=e.id) }}?v={{ e.photoVersion }}" alt="">{% else %}<span aria-hidden="true">{{ (e.name.split()[:2] | map('first') | join) | upper }}</span>{% endif %}</span>
+              <div>
+                <div class="nm">{{ e.name }} <span class="fly-chip {{ chip_class }}">{{ chip or e.role }}</span>{% if e.id == own_row_id %} <span class="fly-dim">(you)</span>{% endif %}</div>
+                <div class="em">{{ e.email }}</div>
+                <div><span class="fly-id-label">Flyby ID</span><span class="fly-id">{{ e.flybyId or '—' }}</span></div>
+                <div class="fly-start">
+                  {% if e.startedOn %}Starts <b>{{ e.startedOn }}</b>{% else %}<span class="fly-wait" style="font-weight:600">No start date</span>{% endif %}
+                  <button class="fly-linkish" type="button" onclick="toggleStart('{{ e.id }}')">{{ 'Change' if e.startedOn else 'Set start date' }}</button>
+                </div>
+                <form class="fly-date-form" id="start-{{ e.id }}" data-id="{{ e.id }}" data-name="{{ e.name }}" data-had="{{ 'yes' if e.weeks or e.pending else '' }}" hidden onsubmit="return saveStart(event)">
+                  <input class="fly-field" type="date" name="startDate" value="{{ e.startDate or '' }}" aria-label="Start date for {{ e.name }}">
+                  <button class="fly-act small primary" type="submit">Save</button>
+                  <button class="fly-act small" type="button" onclick="toggleStart('{{ e.id }}')">Cancel</button>
+                </form>
+              </div>
+            </div>
+          </td>
+{% endmacro %}
+
+{% macro hours_row(e, colspan) %}
+        <tr class="fly-hours-row">
+          <td colspan="{{ colspan }}">
+            {% if e.pending %}
+            <div class="fly-pending">
+              {% for p in e.pending %}
+              <div class="fly-pending-item">
+                <span class="fly-tag">Needs approval</span>
+                <span class="what">{{ p.weekLabel }} · {{ p.hours }} h{% if p.approvedHours %} <span class="fly-dim">(correction; approved now: {{ p.approvedHours }} h)</span>{% endif %}</span>
+                <span class="fly-dim">submitted {{ p.submittedOn }}</span>
+                <span class="fly-grow"></span>
+                <button class="fly-act small approve" type="button" data-id="{{ e.id }}" data-tid="{{ p.id }}" data-name="{{ e.name }}"
+                        data-email="{{ e.email }}" data-week="{{ p.week }}" data-hours="{{ p.hours }}" onclick="approveHours(this)">Approve</button>
+                <button class="fly-act small danger" type="button" data-id="{{ e.id }}" data-tid="{{ p.id }}" data-name="{{ e.name }}"
+                        data-week="{{ p.week }}" data-hours="{{ p.hours }}" onclick="declineHours(this)">Decline</button>
+                <div class="fly-card-days">
+                  {% for d in p.days %}<div><span class="d">{{ d.label }}</span><span>{{ d.shiftText }}</span><span class="h">{{ d.hours }} h</span></div>{% endfor %}
+                </div>
+                {% if p.note %}<span class="note">Note: “{{ p.note }}”</span>{% endif %}
+              </div>
+              {% endfor %}
+            </div>
+            {% endif %}
+            <div class="fly-hours" data-id="{{ e.id }}" data-name="{{ e.name }}" data-email="{{ e.email }}">
+              <span class="fly-hours-label">Certified hours</span>
+              <span class="fly-weeks">
+                {% for week, hours in e.weeks | dictsort %}<span class="fly-week-chip">Wk {{ week }} · <b>{{ hours }}</b> h</span>{% else %}<span class="fly-dim">None yet</span>{% endfor %}
+              </span>
+              <span class="fly-total" title="All certified weeks added up">Total <b class="fly-total-value">{{ e.totalHours }}</b> h</span>
+              <span class="fly-grow"></span>
+              <a class="fly-preview" href="{{ url_for('employees_certificate_preview', intern_id=e.id) }}" target="_blank" rel="noopener"
+                 aria-disabled="{{ 'false' if e.totalCentihours > 0 else 'true' }}">Preview letter</a>
+              <button class="fly-act fly-cert" type="button" {% if e.totalCentihours <= 0 %}disabled title="Approve hours first"{% endif %}>Generate Certification Letter</button>
+            </div>
+            <div class="fly-hours-meta">
+              {% if e.certificate %}
+                Last certification letter: {{ e.certificate.number }} · {{ e.certificate.totalHours }} hours · {{ e.certificate.issuedOn }} ·
+                <a href="{{ e.certificate.url }}" target="_blank" rel="noopener">View PDF</a>
+                {% if e.certificate.emailError %} · <span class="fly-bad">email not sent: {{ e.certificate.emailError }}</span>{% endif %}
+              {% else %}
+                {{ e.name.split(' ')[0] }} fills in a weekly timecard on their company profile. Approving a week certifies it and emails them, as before.
+              {% endif %}
+            </div>
+          </td>
+        </tr>
+{% endmacro %}
+
 <div class="fly-wrap">
   <div class="fly-head">
     <div>
       <h1>Employees</h1>
-      <p>Add an employee, then upload their signed onboarding letter when it comes back: the welcome email goes out
-         automatically and they show as processed. Certify their hours each week and issue a work experience
-         certification letter whenever they need one.</p>
+      <p>Add an employee and upload their signed onboarding letter: the welcome email goes out and they show as
+         processed. Then send their portal setup link: they claim a portal login with their Flyby ID and fill in a
+         weekly timecard on their company profile for you to approve. Link their Flyby Google account here once it's
+         made in Google Admin.</p>
     </div>
   </div>
+
+  {% if pending_total %}
+  <div class="fly-pending-banner" role="status">
+    <span class="fly-count-big">{{ pending_total }}</span>
+    timecard{{ '' if pending_total == 1 else 's' }} waiting for approval, under each person below.
+  </div>
+  {% endif %}
 
   <section class="fly-panel fly-add" aria-labelledby="fly-add-title">
     <h2 id="fly-add-title">Add an employee</h2>
     <p>Attach the signed letter now to send the "Welcome to the Flyby AI team" email right away, or leave it off and
        upload it on their row later. The email comes from ahaan@flybyai.net, points them to Ahaan as their supervisor,
-       and their replies go to ahaan@flybyai.net.</p>
+       and their replies go to ahaan@flybyai.net. Everyone added gets a Flyby ID. Their start date is Week 1 of their timecard.</p>
     <form id="employee-form" onsubmit="return addEmployee(event)">
       <label>Name<input class="fly-field" type="text" name="name" maxlength="120" autocomplete="off" required></label>
       <label>Email<input class="fly-field" type="email" name="email" autocomplete="off" required></label>
       <label>Role<input class="fly-field" type="text" name="role" maxlength="80" autocomplete="off" value="Intern" required></label>
+      <label>Start date<input class="fly-field" type="date" name="startDate"></label>
       <label>Signed onboarding letter (PDF, optional)<input type="file" name="letter" accept="application/pdf,.pdf"></label>
       <button class="fly-act primary" type="submit">Add employee</button>
     </form>
@@ -146,82 +282,133 @@
   <div class="fly-panel fly-table-wrap">
     <table class="fly-table">
       <thead>
-        <tr><th>Employee</th><th>Onboarding letter</th><th>Added</th><th>Status</th><th></th></tr>
+        <tr><th>Employee</th><th>Onboarding</th><th>Portal login</th><th>Flyby Google account</th><th></th></tr>
       </thead>
       <tbody>
         {% for e in employees %}
         <tr>
-          <td class="fly-person">
-            <div class="nm">{{ e.name }} <span class="fly-chip">{{ e.role }}</span></div>
-            <div class="em">{{ e.email }}</div>
-          </td>
+{{ person_cell(e) }}
           <td>
-            {% if e.hasLetter %}
-              <a class="fly-letter" href="{{ url_for('employees_letter', intern_id=e.id) }}" target="_blank" rel="noopener">View letter</a>
-              {% if e.letterSize %}<div class="fly-dim">{{ e.letterFilename }} · {{ (e.letterSize / 1024) | round | int }} KB</div>{% endif %}
-            {% else %}
-              <input type="file" accept="application/pdf,.pdf" hidden id="letter-{{ e.id }}"
-                     data-id="{{ e.id }}" data-name="{{ e.name }}" data-email="{{ e.email }}" data-welcomed="{{ 'yes' if e.emailSentAt else '' }}"
-                     onchange="uploadLetter(this)">
-              <button class="fly-act" type="button" onclick="document.getElementById('letter-{{ e.id }}').click()">Upload signed letter</button>
-            {% endif %}
-          </td>
-          <td><time data-local datetime="{{ e.createdAt }}">{{ e.createdAt[:10] if e.createdAt else '' }}</time>{% if e.uploadedBy %}<div class="fly-dim">by {{ e.uploadedBy }}</div>{% endif %}</td>
-          <td>
-            {% if not e.hasLetter %}
-              <span class="fly-wait">Waiting for signed letter</span>
-            {% elif e.processed %}
-              <span class="fly-ok">Processed</span>
-              <div class="fly-dim">Welcome email sent <time data-local datetime="{{ e.emailSentAt }}">{{ e.emailSentAt[:10] }}</time>{% if e.emailsSent > 1 %} · {{ e.emailsSent }} times{% endif %}</div>
-            {% elif e.emailError %}
-              <span class="fly-bad">Letter received · email not sent</span><div class="fly-dim">{{ e.emailError }}</div>
-            {% else %}
-              <span class="fly-wait">Letter received · email not sent yet</span>
-            {% endif %}
-          </td>
-          <td style="text-align:right;">
-            {% if e.hasLetter %}
-            <button class="fly-act" data-id="{{ e.id }}" data-name="{{ e.name }}" data-email="{{ e.email }}" onclick="resendWelcome(this)">Resend email</button>
-            {% endif %}
-          </td>
-        </tr>
-        <tr class="fly-hours-row">
-          <td colspan="5">
-            <div class="fly-hours" data-id="{{ e.id }}" data-name="{{ e.name }}" data-email="{{ e.email }}"
-                 data-weeks='{{ e.weeks | tojson }}'>
-              <span class="fly-hours-label">Weekly hours</span>
-              <select class="fly-field fly-week" aria-label="Week for {{ e.name }}">
-                {% for w in range(1, max_week + 1) %}<option value="{{ w }}">Week {{ w }}</option>{% endfor %}
-              </select>
-              <div class="fly-hours-input">
-                <input class="fly-field fly-hours-value" type="number" inputmode="decimal" min="0" max="{{ max_hours }}" step="0.25"
-                       placeholder="0" aria-label="Hours worked by {{ e.name }}">
-                <span>hours</span>
-              </div>
-              <button class="fly-act primary fly-save" type="button">Save hours</button>
-              <span class="fly-total" title="All certified weeks added up">Total <b class="fly-total-value">{{ e.totalHours }}</b> h</span>
-              <span class="fly-grow"></span>
-              <a class="fly-preview" href="{{ url_for('employees_certificate_preview', intern_id=e.id) }}" target="_blank" rel="noopener"
-                 aria-disabled="{{ 'false' if e.totalCentihours > 0 else 'true' }}">Preview letter</a>
-              <button class="fly-act fly-cert" type="button" {% if e.totalCentihours <= 0 %}disabled title="Log hours first"{% endif %}>Generate Certification Letter</button>
-            </div>
-            <div class="fly-hours-meta">
-              {% if e.certificate %}
-                Last certification letter: {{ e.certificate.number }} · {{ e.certificate.totalHours }} hours · {{ e.certificate.issuedOn }} ·
-                <a href="{{ e.certificate.url }}" target="_blank" rel="noopener">View PDF</a>
-                {% if e.certificate.emailError %} · <span class="fly-bad">email not sent: {{ e.certificate.emailError }}</span>{% endif %}
+            <div class="fly-stack">
+              {% if not e.hasLetter %}
+                <span class="fly-wait">Waiting for signed letter</span>
+                <input type="file" accept="application/pdf,.pdf" hidden id="letter-{{ e.id }}"
+                       data-id="{{ e.id }}" data-name="{{ e.name }}" data-email="{{ e.email }}" data-welcomed="{{ 'yes' if e.emailSentAt else '' }}"
+                       onchange="uploadLetter(this)">
+                <button class="fly-act" type="button" onclick="document.getElementById('letter-{{ e.id }}').click()">Upload signed letter</button>
               {% else %}
-                Saving a week emails {{ e.name.split(' ')[0] }} a certification of those hours. Enter 0 to clear a week logged by mistake.
+                {% if e.processed %}
+                  <span class="fly-ok">Processed</span>
+                  <span class="fly-dim">Welcome email sent <time data-local datetime="{{ e.emailSentAt }}">{{ e.emailSentAt[:10] }}</time>{% if e.emailsSent > 1 %} · {{ e.emailsSent }} times{% endif %}</span>
+                {% elif e.emailError %}
+                  <span class="fly-bad">Letter received · email not sent</span><span class="fly-dim">{{ e.emailError }}</span>
+                {% else %}
+                  <span class="fly-wait">Letter received · email not sent yet</span>
+                {% endif %}
+                <a class="fly-letter" href="{{ url_for('employees_letter', intern_id=e.id) }}" target="_blank" rel="noopener">View letter</a>
+              {% endif %}
+              <span class="fly-dim">Added <time data-local datetime="{{ e.createdAt }}">{{ e.createdAt[:10] if e.createdAt else '' }}</time>{% if e.uploadedBy %} by {{ e.uploadedBy }}{% endif %}</span>
+            </div>
+          </td>
+          <td>
+            <div class="fly-stack">
+              {% if e.portal %}
+                <span class="fly-pid">{{ e.portal.portalId }}</span>
+                <span class="fly-dim">{% if e.portal.lastLoginAt %}Signed in <time data-local datetime="{{ e.portal.lastLoginAt }}">{{ e.portal.lastLoginAt[:10] }}</time>{% else %}Never signed in{% endif %}</span>
+              {% elif not e.processed %}
+                <span class="fly-dim">Send the setup link once they're processed.</span>
+              {% else %}
+                {% if e.portalInviteSentAt %}
+                  <span class="fly-wait">Setup link sent</span>
+                  <span class="fly-dim"><time data-local datetime="{{ e.portalInviteSentAt }}">{{ e.portalInviteSentAt[:10] }}</time>{% if e.portalInvitesSent > 1 %} · {{ e.portalInvitesSent }} times{% endif %} · works {{ claim_days }} days</span>
+                {% elif e.portalInviteError %}
+                  <span class="fly-bad">Setup email not sent</span><span class="fly-dim">{{ e.portalInviteError }}</span>
+                {% endif %}
+                <button class="fly-act {{ '' if e.portalInviteSentAt else 'primary' }}" type="button"
+                        data-id="{{ e.id }}" data-name="{{ e.name }}" data-email="{{ e.email }}" data-flyby="{{ e.flybyId }}"
+                        data-again="{{ 'yes' if e.portalInviteSentAt else '' }}" onclick="sendPortalLink(this)">
+                  {{ 'Resend setup link' if e.portalInviteSentAt else 'Send portal setup link' }}</button>
               {% endif %}
             </div>
           </td>
+          <td>
+            <div class="fly-stack">
+              {% if e.portal and e.portal.googleEmail %}
+                <span class="fly-ok">{{ e.portal.googleEmail }}</span>
+                <span class="fly-dim">{% if e.googleNoticeSentAt %}Told {{ e.name.split(' ')[0] }} <time data-local datetime="{{ e.googleNoticeSentAt }}">{{ e.googleNoticeSentAt[:10] }}</time>{% elif e.googleNoticeError %}Email not sent: {{ e.googleNoticeError }}{% else %}Linked{% endif %}</span>
+                <button class="fly-act small danger" type="button" data-id="{{ e.id }}" data-name="{{ e.name }}"
+                        data-google="{{ e.portal.googleEmail }}" onclick="unlinkGoogle(this)">Unlink</button>
+              {% elif e.portal %}
+                <form class="fly-link-form" data-id="{{ e.id }}" data-name="{{ e.name }}" data-email="{{ e.email }}" onsubmit="return linkGoogle(event)">
+                  <input class="fly-field" type="email" name="googleEmail" placeholder="name@{{ sso_domain }}" autocomplete="off"
+                         aria-label="@{{ sso_domain }} Google account for {{ e.name }}" required>
+                  <button class="fly-act" type="submit">Link</button>
+                </form>
+                <span class="fly-dim">Make it in Google Admin first. Linking emails {{ e.email }}.</span>
+              {% else %}
+                <span class="fly-dim">Link it after they claim their portal login.</span>
+              {% endif %}
+            </div>
+          </td>
+          <td style="text-align:right;">
+            {% if e.hasLetter %}
+            <button class="fly-act" data-id="{{ e.id }}" data-name="{{ e.name }}" data-email="{{ e.email }}" onclick="resendWelcome(this)">Resend welcome email</button>
+            {% endif %}
+          </td>
         </tr>
+{{ hours_row(e, 5) }}
         {% endfor %}
       </tbody>
     </table>
   </div>
   {% else %}
   <div class="fly-panel fly-empty">No employees yet. Add one above.</div>
+  {% endif %}
+
+  <div class="fly-section-title">Admins · {{ admins | length }}</div>
+  {% if admins %}
+  <div class="fly-panel fly-table-wrap">
+    <table class="fly-table">
+      <thead><tr><th>Admin</th><th>Portal login</th><th>Flyby Google account</th></tr></thead>
+      <tbody>
+        {% for a in admins %}
+        <tr>
+{{ person_cell(a, 'admin', 'Admin') }}
+          <td>
+            {% if a.portal and a.portal.pending %}
+              <div class="fly-stack">
+                <span class="fly-wait">Not set up yet</span>
+                {% if a.portalInviteSentAt %}
+                  <span class="fly-dim">Setup link sent <time data-local datetime="{{ a.portalInviteSentAt }}">{{ a.portalInviteSentAt[:10] }}</time>{% if a.portalInvitesSent > 1 %} · {{ a.portalInvitesSent }} times{% endif %} · works {{ claim_days }} days</span>
+                {% elif a.portalInviteError %}
+                  <span class="fly-bad">Setup email not sent</span><span class="fly-dim">{{ a.portalInviteError }}</span>
+                {% else %}
+                  <span class="fly-dim">They choose their portal ID and password from the setup link.</span>
+                {% endif %}
+                <button class="fly-act {{ '' if a.portalInviteSentAt else 'primary' }}" type="button"
+                        data-id="{{ a.id }}" data-name="{{ a.name }}" data-email="{{ a.email }}" data-flyby="{{ a.flybyId }}"
+                        data-again="{{ 'yes' if a.portalInviteSentAt else '' }}" data-ask="yes" onclick="sendPortalLink(this)">
+                  {{ 'Resend setup link' if a.portalInviteSentAt else 'Send portal setup link' }}</button>
+              </div>
+            {% elif a.portal %}
+              <div class="fly-stack"><span class="fly-pid">{{ a.portal.portalId }}</span>
+                <span class="fly-dim">{% if a.portal.lastLoginAt %}Signed in <time data-local datetime="{{ a.portal.lastLoginAt }}">{{ a.portal.lastLoginAt[:10] }}</time>{% else %}Never signed in{% endif %}</span></div>
+            {% else %}<span class="fly-dim">No portal login</span>{% endif %}
+          </td>
+          <td>
+            {% if a.portal and a.portal.googleEmail %}<span class="fly-ok">{{ a.portal.googleEmail }}</span>{% else %}<span class="fly-dim">None</span>{% endif %}
+          </td>
+        </tr>
+{{ hours_row(a, 3) }}
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <p class="fly-dim" style="margin:.6rem .2rem 0;">Admins sign in to the console with these portal logins, and have the same
+     company profile and timecard (<a class="fly-letter" href="/me">My profile</a>). Any admin can approve any timecard, their own included.
+     An admin whose login was never set up gets the same setup link as employees; it keeps their console access and Google link.</p>
+  {% else %}
+  <div class="fly-panel fly-empty">No admins on the list.</div>
   {% endif %}
 </div>
 
@@ -317,70 +504,149 @@
     }
   }
 
-  // ---- Weekly hours and certification letters --------------------------------
-  const MAX_WEEK = {{ max_week }}, MAX_HOURS = {{ max_hours }};
+  // ---- Portal login and Flyby Google account ----------------------------------
+  async function sendPortalLink(button) {
+    const { id, name, email, flyby, again, ask } = button.dataset;
+    let sendTo = email;
+    if (ask) {
+      // Someone without a working portal login may not be able to open their company inbox yet.
+      const answer = window.prompt(`Send ${name}'s portal setup link to which email? Use an address they can open now: `
+        + `if ${email} needs the portal login to sign in, use their personal email.`, email);
+      if (answer === null) return;
+      sendTo = answer.trim();
+      if (!sendTo) { notify('Enter an email address.', true); return; }
+    }
+    const question = again
+      ? `Email ${name} a new portal setup link at ${sendTo}? The one sent before stops working.`
+      : `Email ${name} their Flyby ID (${flyby}) and a link to set up their portal login, at ${sendTo}?`;
+    if (!confirm(question)) return;
+    const label = button.textContent;
+    button.disabled = true; button.textContent = 'Sending…';
+    try {
+      const { ok, data } = await postJSON(`/employees/${id}/portal-invite`, ask ? { sendTo } : {});
+      if (!ok) { notify(data.error || 'That didn’t work.', true); return; }
+      if (data.claimLink) {
+        window.prompt(`${data.message} ${data.problem ? '(' + data.problem + ')' : ''}`, data.claimLink);
+      } else {
+        notify(data.message || 'Sent');
+      }
+      setTimeout(() => window.location.reload(), 1600);
+    } catch (err) {
+      notify('Could not reach the backend.', true);
+    } finally {
+      button.disabled = false; button.textContent = label;
+    }
+  }
 
+  async function linkGoogle(event) {
+    event.preventDefault();
+    const form = event.target;
+    const { id, name, email } = form.dataset;
+    const google = form.elements['googleEmail'].value.trim().toLowerCase();
+    if (!confirm(`Link ${google} to ${name}'s portal login and email ${email} that their Flyby Google account is ready?`)) return false;
+    const button = form.querySelector('button');
+    button.disabled = true; button.textContent = 'Linking…';
+    try {
+      const { ok, data } = await postJSON(`/employees/${id}/google`, { googleEmail: google });
+      if (!ok) { notify(data.error || 'That didn’t work.', true); return false; }
+      notify(data.message || 'Linked', data.emailed === false);
+      setTimeout(() => window.location.reload(), 1800);
+    } catch (err) {
+      notify('Could not reach the backend.', true);
+    } finally {
+      button.disabled = false; button.textContent = 'Link';
+    }
+    return false;
+  }
+
+  async function unlinkGoogle(button) {
+    const { id, name, google } = button.dataset;
+    if (!confirm(`Unlink ${google} from ${name}'s portal login? They can't sign in to Google through Flyby until it's linked again.`)) return;
+    button.disabled = true;
+    try {
+      const response = await fetch(`/employees/${id}/google`, { method: 'DELETE' });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) { notify(data.error || 'That didn’t work.', true); button.disabled = false; return; }
+      notify(data.message || 'Unlinked');
+      setTimeout(() => window.location.reload(), 1400);
+    } catch (err) {
+      notify('Could not reach the backend.', true); button.disabled = false;
+    }
+  }
+
+  // ---- Hours waiting for approval -------------------------------------------
+  async function approveHours(button) {
+    const { id, tid, name, email, week, hours } = button.dataset;
+    if (!confirm(`Approve ${hours} hours for Week ${week} for ${name}? This certifies the week and emails the certification to ${email}.`)) return;
+    const item = button.closest('.fly-pending-item');
+    item.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    button.textContent = 'Approving…';
+    try {
+      const { ok, data } = await postJSON(`/employees/${id}/timecards/${tid}/approve`, {});
+      if (!ok) { notify(data.error || 'That didn’t work.', true); item.querySelectorAll('button').forEach((b) => { b.disabled = false; }); button.textContent = 'Approve'; return; }
+      notify(data.message || 'Approved', data.emailed === false);
+      setTimeout(() => window.location.reload(), 1800);
+    } catch (err) {
+      notify('Could not reach the backend.', true);
+      item.querySelectorAll('button').forEach((b) => { b.disabled = false; }); button.textContent = 'Approve';
+    }
+  }
+
+  async function declineHours(button) {
+    const { id, tid, name, week, hours } = button.dataset;
+    const reason = window.prompt(`Decline ${hours} hours for Week ${week} for ${name}? Say why: it goes in the email to them.`);
+    if (reason === null) return;
+    if (!reason.trim()) { notify('Say why, so they can fix it.', true); return; }
+    const item = button.closest('.fly-pending-item');
+    item.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    try {
+      const { ok, data } = await postJSON(`/employees/${id}/timecards/${tid}/decline`, { reason: reason.trim() });
+      if (!ok) { notify(data.error || 'That didn’t work.', true); item.querySelectorAll('button').forEach((b) => { b.disabled = false; }); return; }
+      notify(data.message || 'Declined', data.emailed === false);
+      setTimeout(() => window.location.reload(), 1800);
+    } catch (err) {
+      notify('Could not reach the backend.', true);
+      item.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+    }
+  }
+
+  // ---- Start dates -----------------------------------------------------------
+  function toggleStart(id) {
+    const form = document.getElementById(`start-${id}`);
+    form.hidden = !form.hidden;
+    if (!form.hidden) form.elements['startDate'].focus();
+  }
+
+  async function saveStart(event) {
+    event.preventDefault();
+    const form = event.target;
+    const { id, name, had } = form.dataset;
+    const value = form.elements['startDate'].value;
+    const question = value
+      ? `Set ${name}'s start date to ${value}? Week 1 of their timecard begins that day.`
+      : `Clear ${name}'s start date?`;
+    if (!confirm(had ? `${question} Their weeks already logged keep their week numbers but get re-dated.` : question)) return false;
+    const button = form.querySelector('button[type=submit]');
+    button.disabled = true;
+    try {
+      const { ok, data } = await postJSON(`/employees/${id}/start-date`, { startDate: value });
+      if (!ok) { notify(data.error || 'That didn’t work.', true); return false; }
+      notify(data.message || 'Saved');
+      setTimeout(() => window.location.reload(), 1400);
+    } catch (err) {
+      notify('Could not reach the backend.', true);
+    } finally {
+      button.disabled = false;
+    }
+    return false;
+  }
+
+  // ---- Certification letters --------------------------------------------------
   document.querySelectorAll('.fly-hours').forEach((bar) => {
-    const select = bar.querySelector('.fly-week');
-    const input = bar.querySelector('.fly-hours-value');
-    const save = bar.querySelector('.fly-save');
     const cert = bar.querySelector('.fly-cert');
-    const preview = bar.querySelector('.fly-preview');
     const totalOut = bar.querySelector('.fly-total-value');
     const meta = bar.parentElement.querySelector('.fly-hours-meta');
     const { id, name, email } = bar.dataset;
-    let weeks = JSON.parse(bar.dataset.weeks || '{}');   // {"4": "12.5", ...}
-
-    function labelWeeks() {
-      [...select.options].forEach((option) => {
-        const logged = weeks[option.value];
-        option.textContent = logged !== undefined ? `Week ${option.value} · ${logged} h` : `Week ${option.value}`;
-      });
-    }
-    function fill() { input.value = weeks[select.value] ?? ''; }   // logged weeks pre-fill
-    function setTotal(total) {
-      totalOut.textContent = total;
-      const any = Number(total) > 0;
-      cert.disabled = !any; cert.title = any ? '' : 'Log hours first';
-      preview.setAttribute('aria-disabled', any ? 'false' : 'true');
-    }
-
-    // Start on the week after the latest one logged.
-    const logged = Object.keys(weeks).map(Number);
-    select.value = String(logged.length ? Math.min(Math.max(...logged) + 1, MAX_WEEK) : 1);
-    labelWeeks(); fill();
-    select.addEventListener('change', fill);
-    input.addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); save.click(); } });
-
-    save.addEventListener('click', async () => {
-      const week = select.value, raw = input.value.trim(), previous = weeks[week];
-      if (raw === '' || input.validity.badInput) { notify(`Enter the hours for Week ${week}.`, true); input.focus(); return; }
-      const hours = Number(raw);
-      if (!Number.isFinite(hours)) { notify('Enter the hours as a number, like 12 or 12.5.', true); return; }
-      if (hours < 0) { notify("Hours can't be negative.", true); return; }
-      if (hours > MAX_HOURS) { notify(`A week has at most ${MAX_HOURS} hours.`, true); return; }
-      if (hours === 0 && previous === undefined) { notify('Enter more than 0 hours.', true); return; }
-      if (previous !== undefined && Number(previous) === hours) {
-        notify(`Week ${week} is already certified at ${previous} hours.`); return;
-      }
-      const question = hours === 0
-        ? `Clear Week ${week} for ${name} (logged at ${previous} h)? No email is sent.`
-        : `${previous !== undefined ? `Change Week ${week} from ${previous} to ${raw}` : `Certify ${raw}`} hours `
-          + `${previous !== undefined ? '' : `for Week ${week} `}and email the certification to ${email}?`;
-      if (!confirm(question)) return;
-      save.disabled = true; select.disabled = true; save.textContent = 'Saving…';
-      try {
-        const { ok, data } = await postJSON(`/employees/${id}/hours`, { week: Number(week), hours: raw });
-        if (!ok) { notify(data.error || 'That didn’t work.', true); return; }
-        weeks = data.weeks || {};
-        labelWeeks(); fill(); setTotal(data.totalHours);
-        notify(data.message || 'Saved', data.emailed === false);
-      } catch (err) {
-        notify('Could not reach the backend.', true);
-      } finally {
-        save.disabled = false; select.disabled = false; save.textContent = 'Save hours';
-      }
-    });
 
     cert.addEventListener('click', async () => {
       const total = totalOut.textContent;

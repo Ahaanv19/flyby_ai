@@ -10,6 +10,14 @@ Linking from the console emails the person a one-time link to choose their own
 portal ID and password; until they do, the row is ``_setup_pending`` with a
 placeholder ID and an unusable password. ``sso_admin.py link`` and the
 console's New password button still generate a password and show it once.
+
+Employee portal logins (2026-12): an employee claims a portal login from the
+link the Employees page emails them (``/sso/claim``), before they have any
+Google account or Flyby website account. So ``_user_id`` and
+``_google_email`` may be empty: the login opens only their company profile
+(``/me``) until an admin links their @flybyai.net Google account on the
+Employees page. The employee row points at its login
+(``interns._portal_account_id``).
 """
 
 from __init__ import app, db
@@ -20,10 +28,12 @@ class SsoAccount(db.Model):
     __tablename__ = 'sso_accounts'
 
     id = db.Column(db.String(36), primary_key=True, default=new_uuid)
-    # The Flyby account this Google account belongs to (one each way).
-    _user_id = db.Column(db.String(36), db.ForeignKey('users._uuid'), unique=True, nullable=False, index=True)
-    # Lower-cased; the NameID Google receives is this exact address.
-    _google_email = db.Column(db.String(255), unique=True, nullable=False)
+    # The Flyby website account this login belongs to (one each way). Empty
+    # for an employee's portal login, which has no website account.
+    _user_id = db.Column(db.String(36), db.ForeignKey('users._uuid'), unique=True, nullable=True, index=True)
+    # Lower-cased; the NameID Google receives is this exact address. Empty
+    # until an admin links the employee's @flybyai.net Google account.
+    _google_email = db.Column(db.String(255), unique=True, nullable=True)
     # What the person types on the portal ("FLY-7K3M-Q9TD"), never their email.
     _portal_id = db.Column(db.String(32), unique=True, nullable=False)
     _password_hash = db.Column(db.String(255), nullable=False)
@@ -62,7 +72,8 @@ class SsoAccount(db.Model):
 
     @staticmethod
     def by_google_email(email):
-        return SsoAccount.query.filter_by(_google_email=(email or "").strip().lower()).first()
+        email = (email or "").strip().lower()
+        return SsoAccount.query.filter_by(_google_email=email).first() if email else None
 
 
 def initSso():
@@ -95,3 +106,80 @@ def ensureSsoColumns():
                 with db.engine.begin() as connection:
                     connection.execute(text(f"ALTER TABLE sso_accounts ADD COLUMN {name} {sql_type}"))
                 print(f"Added column sso_accounts.{name}")
+        if _sso_columns_required(inspect(db.engine)):   # a fresh look: columns may have just been added
+            _allow_employee_logins()
+
+
+def _sso_columns_required(inspector):
+    """True while _user_id or _google_email is still NOT NULL (databases made before employee logins)."""
+    columns = {column["name"]: column for column in inspector.get_columns("sso_accounts")}
+    return any(not columns[name].get("nullable", True) for name in ("_user_id", "_google_email") if name in columns)
+
+
+def _allow_employee_logins():
+    """
+    Let _user_id and _google_email be empty, once, keeping every row exactly as
+    it is. SQLite can't drop NOT NULL in place, so the table is rebuilt the way
+    SQLite documents (https://sqlite.org/lang_altertable.html#otheralter): in a
+    single transaction, create the new table, copy every row, check each copied
+    row matches the original column for column, and only then drop the old
+    one. Any difference rolls the whole thing back and leaves the table as it
+    was. MySQL just changes the two columns.
+    """
+    from sqlalchemy import inspect
+    from sqlalchemy.schema import CreateIndex, CreateTable
+
+    engine = db.engine
+    if engine.dialect.name == "mysql":
+        with engine.begin() as connection:
+            connection.exec_driver_sql("ALTER TABLE sso_accounts MODIFY _user_id VARCHAR(36) NULL")
+            connection.exec_driver_sql("ALTER TABLE sso_accounts MODIFY _google_email VARCHAR(255) NULL")
+        print("sso_accounts: _user_id and _google_email may now be empty")
+        return
+    if engine.dialect.name != "sqlite":
+        print(f"sso_accounts: leaving NOT NULL in place on {engine.dialect.name}")
+        return
+
+    table = SsoAccount.__table__
+    new_columns = [column.name for column in table.columns]
+    old_columns = [column["name"] for column in inspect(engine).get_columns("sso_accounts")]
+    missing = [name for name in old_columns if name not in new_columns]
+    if missing:
+        raise RuntimeError(f"sso_accounts has columns the model doesn't know ({missing}); not rebuilding it")
+    shared = [name for name in new_columns if name in old_columns]
+    columns_sql = ", ".join(f'"{name}"' for name in shared)
+    create_table = str(CreateTable(table).compile(dialect=engine.dialect)).strip()
+    create_indexes = [str(CreateIndex(index).compile(dialect=engine.dialect)).strip() for index in table.indexes]
+
+    raw = engine.raw_connection()
+    connection = raw.driver_connection
+    previous_isolation = connection.isolation_level
+    try:
+        connection.isolation_level = None          # this function runs the transaction itself
+        cursor = connection.cursor()
+        cursor.execute("BEGIN IMMEDIATE")
+        try:
+            before = cursor.execute(f'SELECT {columns_sql} FROM sso_accounts ORDER BY id').fetchall()
+            old_indexes = [row[0] for row in cursor.execute(
+                "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='sso_accounts' "
+                "AND sql IS NOT NULL").fetchall()]
+            cursor.execute("ALTER TABLE sso_accounts RENAME TO sso_accounts_before_employee_logins")
+            for name in old_indexes:               # their names are needed for the new table's indexes
+                cursor.execute(f'DROP INDEX "{name}"')
+            cursor.execute(create_table)
+            for statement in create_indexes:
+                cursor.execute(statement)
+            cursor.execute(f'INSERT INTO sso_accounts ({columns_sql}) SELECT {columns_sql} '
+                           'FROM sso_accounts_before_employee_logins')
+            after = cursor.execute(f'SELECT {columns_sql} FROM sso_accounts ORDER BY id').fetchall()
+            if after != before or len(after) != len(before):
+                raise RuntimeError("copied rows don't match the originals")
+            cursor.execute("DROP TABLE sso_accounts_before_employee_logins")
+            cursor.execute("COMMIT")
+        except Exception:
+            cursor.execute("ROLLBACK")
+            raise
+    finally:
+        connection.isolation_level = previous_isolation   # the pooled connection goes back as it was
+        raw.close()
+    print(f"sso_accounts: _user_id and _google_email may now be empty ({len(before)} logins kept unchanged)")

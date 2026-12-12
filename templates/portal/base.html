@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+{#
+  Layout of the company profile (/me), the employee's own pages.
+
+  Standalone on purpose: it doesn't extend the console layout, so an employee
+  never sees console navigation. Top left is who's signed in (photo, full
+  name, role, Flyby ID), like UCPath's employee snapshot; the left column
+  links their pages. Admins also get a link back to the console.
+#}
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>{% block title %}Company profile{% endblock %} · Flyby AI</title>
+  <link rel="icon" type="image/png" href="/static/assets/flyby-icon.png">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap">
+  <style>
+    :root {
+      --navy: #141F38; --navy-2: #1E2B4A; --ink: #0F172A; --ink-2: #28354B; --muted: #5E6878; --line: #E3E8F0;
+      --edge: #CBD3DF; --cta: #4F7FD0; --cta-hover: #3F6FC0; --link: #2A5FCC; --page: #EEF2F8; --card: #FFFFFF;
+      --tint: #F6F8FC; --ok: #166534; --ok-bg: #DCFCE7; --wait: #92400E; --wait-bg: #FEF3C7; --bad: #B91C1C;
+      --bad-bg: #FEE2E2; --draft: #334155; --draft-bg: #E2E8F0;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; background: var(--page); color: var(--ink);
+      font-family: "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--link); }
+    a:focus-visible, button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible {
+      outline: 3px solid rgba(79, 127, 208, .45); outline-offset: 2px;
+    }
+    .bar { height: 6px; background: linear-gradient(90deg, var(--navy), var(--cta)); }
+    header.top {
+      display: flex; align-items: center; gap: 1rem; padding: 12px clamp(16px, 3vw, 32px);
+      background: var(--card); border-bottom: 1px solid var(--line);
+    }
+    header.top img { height: 28px; width: auto; display: block; }
+    header.top .where { font-size: .76rem; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--muted);
+                        padding-left: 1rem; border-left: 1px solid var(--line); white-space: nowrap; }
+    header.top .spacer { flex: 1; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: .4rem; padding: .6rem 1rem;
+      font: inherit; font-size: .88rem; font-weight: 700; border-radius: 10px; cursor: pointer; text-decoration: none;
+      color: #fff; background: var(--cta); border: 1px solid var(--cta); transition: background .15s; white-space: nowrap;
+    }
+    .btn:hover { background: var(--cta-hover); }
+    .btn.quiet { color: var(--ink-2); background: var(--card); border-color: var(--edge); }
+    .btn.quiet:hover { background: var(--tint); }
+    .btn.small { padding: .38rem .7rem; font-size: .8rem; border-radius: 8px; }
+    .btn:disabled { opacity: .5; cursor: not-allowed; }
+
+    .shell { width: min(1240px, 100%); margin: 0 auto; padding: 24px clamp(16px, 3vw, 32px) 56px;
+             display: grid; grid-template-columns: 264px minmax(0, 1fr); gap: 24px; align-items: start; }
+    aside.side { position: sticky; top: 16px; display: grid; gap: 14px; }
+    .me { background: var(--navy); color: #fff; border-radius: 18px; padding: 20px; display: grid; gap: 14px;
+          box-shadow: 0 18px 38px -26px rgba(15, 23, 42, .7); }
+    .me-top { display: flex; align-items: center; gap: 14px; }
+    .avatar { width: 72px; height: 72px; flex: none; border-radius: 50%; overflow: hidden; display: grid; place-items: center;
+              background: linear-gradient(135deg, #4F7FD0, #7AA2E3); color: #fff; font-size: 1.6rem; font-weight: 800;
+              border: 3px solid rgba(255, 255, 255, .18); }
+    .avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .me-name { font-size: 1.08rem; font-weight: 800; line-height: 1.25; overflow-wrap: anywhere; }
+    .me-role { margin-top: 3px; font-size: .84rem; color: #B9C8E6; }
+    .me-chip { display: inline-block; margin-top: 6px; padding: .12rem .5rem; border-radius: 999px; font-size: .66rem; font-weight: 800;
+               letter-spacing: .08em; text-transform: uppercase; color: #FDE68A; background: rgba(245, 158, 11, .18); }
+    .me-id { display: flex; align-items: baseline; justify-content: space-between; gap: .6rem; padding: 10px 12px;
+             border-radius: 12px; background: rgba(255, 255, 255, .07); }
+    .me-id small { font-size: .64rem; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: #9FB8E6; }
+    .me-id strong { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1.15rem; letter-spacing: .12em;
+                    font-variant-numeric: tabular-nums; }
+    .me-photo { display: flex; gap: 12px; font-size: .78rem; }
+    .me-photo button { padding: 0; font: inherit; font-weight: 700; color: #C7D7F5; background: none; border: 0; cursor: pointer;
+                       text-decoration: underline; text-underline-offset: 3px; }
+    .me-photo button:hover { color: #fff; }
+
+    nav.pages { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 8px; display: grid; gap: 2px; }
+    nav.pages a { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .62rem .8rem;
+                  border-radius: 10px; color: var(--ink-2); font-size: .92rem; font-weight: 600; text-decoration: none; }
+    nav.pages a:hover { background: var(--tint); }
+    nav.pages a[aria-current="page"] { background: #E8EFFB; color: var(--navy); font-weight: 800; }
+    nav.pages .sep { height: 1px; margin: 6px 8px; background: var(--line); }
+    nav.pages .label { padding: .4rem .8rem .2rem; font-size: .66rem; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
+
+    main h1 { margin: 0; font-size: clamp(1.45rem, 3vw, 1.85rem); font-weight: 800; letter-spacing: -.02em; text-wrap: balance; }
+    main .lede { margin: .35rem 0 20px; color: var(--muted); font-size: .95rem; max-width: 68ch; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden;
+            box-shadow: 0 14px 34px -28px rgba(15, 23, 42, .35); }
+    .card + .card, .cards + .card, .card + .cards { margin-top: 18px; }
+    .card h2 { margin: 0; padding: 14px 20px; font-size: .76rem; font-weight: 800; letter-spacing: .1em; text-transform: uppercase;
+               color: var(--ink-2); border-bottom: 1px solid var(--line); background: var(--tint);
+               display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+    .card h2 .btn { text-transform: none; letter-spacing: 0; }
+    .card .in { padding: 18px 20px; }
+    .cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+    .cards .card + .card { margin-top: 0; }
+    @media (max-width: 1020px) { .cards { grid-template-columns: 1fr; } }
+
+    dl.facts { margin: 0; display: grid; }
+    dl.facts > div { display: grid; grid-template-columns: 9rem minmax(0, 1fr); gap: .8rem; padding: 10px 0; border-top: 1px solid var(--line); }
+    dl.facts > div:first-child { border-top: 0; padding-top: 0; }
+    dl.facts dt { color: var(--muted); font-size: .86rem; }
+    dl.facts dd { margin: 0; font-size: .92rem; font-weight: 600; overflow-wrap: anywhere; }
+    dl.facts dd .hint { display: block; margin-top: 3px; font-size: .8rem; font-weight: 500; color: var(--muted); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .03em; }
+
+    .pill { display: inline-block; padding: .16rem .55rem; border-radius: 999px; font-size: .72rem; font-weight: 800; letter-spacing: .03em; white-space: nowrap; }
+    .pill.ok, .pill.approved { color: var(--ok); background: var(--ok-bg); }
+    .pill.wait, .pill.pending { color: var(--wait); background: var(--wait-bg); }
+    .pill.bad, .pill.declined { color: var(--bad); background: var(--bad-bg); }
+    .pill.draft { color: var(--draft); background: var(--draft-bg); }
+    .pill.none { color: var(--muted); background: #EEF1F6; }
+
+    #toast {
+      position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%) translateY(14px); max-width: min(92vw, 560px);
+      padding: 12px 18px; border-radius: 12px; font-size: .9rem; font-weight: 700; color: #fff; background: var(--navy);
+      box-shadow: 0 18px 40px -18px rgba(15, 23, 42, .6); opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; z-index: 50;
+    }
+    #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+    #toast.err { background: var(--bad); }
+    footer.foot { margin-top: 28px; font-size: .78rem; color: var(--muted); }
+
+    @media (max-width: 900px) {
+      .shell { grid-template-columns: minmax(0, 1fr); }
+      aside.side { position: static; }
+      nav.pages { grid-auto-flow: column; grid-auto-columns: max-content; overflow-x: auto; }
+      nav.pages .sep, nav.pages .label { display: none; }
+    }
+    @media (max-width: 560px) {
+      header.top .where { display: none; }
+    }
+    @media (prefers-reduced-motion: reduce) { #toast, .btn { transition: none; } }
+    {% block style %}{% endblock %}
+  </style>
+</head>
+<body>
+  <div class="bar"></div>
+  <header class="top">
+    <img src="/static/assets/flyby-logo.png?v=3" alt="Flyby">
+    <span class="where">Company profile</span>
+    <span class="spacer"></span>
+    {% if person.isAdmin %}<a class="btn quiet" href="/">Console</a>{% endif %}
+    <form method="post" action="/me/logout"><button class="btn quiet" type="submit">Sign out</button></form>
+  </header>
+
+  <div class="shell">
+    <aside class="side">
+      <section class="me" aria-label="Signed in as">
+        <div class="me-top">
+          <div class="avatar">{% if person.photo %}<img src="{{ person.photo }}" alt="">{% else %}<span aria-hidden="true">{{ person.initials }}</span>{% endif %}</div>
+          <div>
+            <div class="me-name">{{ person.name }}</div>
+            <div class="me-role">{{ person.role }} · Flyby AI</div>
+            {% if person.isAdmin %}<span class="me-chip">Console access</span>{% endif %}
+          </div>
+        </div>
+        <div class="me-id"><small>Flyby ID</small><strong>{{ person.flybyId or '—' }}</strong></div>
+        <div class="me-photo">
+          <input type="file" id="photo-input" accept="image/jpeg,image/png,image/webp" hidden>
+          <button type="button" id="photo-change">{{ 'Change photo' if person.hasOwnPhoto else 'Add a photo' }}</button>
+          {% if person.hasOwnPhoto %}<button type="button" id="photo-remove">Remove</button>{% endif %}
+        </div>
+      </section>
+
+      <nav class="pages" aria-label="Company profile">
+        <a href="/me" {% if active == 'profile' %}aria-current="page"{% endif %}>Profile</a>
+        <a href="/me/timecard" {% if active == 'timecard' %}aria-current="page"{% endif %}>Timecard</a>
+        <div class="sep"></div>
+        <div class="label">Portal login</div>
+        <a href="/sso/password?back=%2Fsso%2Fconsole%3Fnext%3D%2Fme">Change password</a>
+        {% if person.isAdmin %}<a href="/">Open the console</a>{% endif %}
+      </nav>
+    </aside>
+
+    <main>
+      {% block main %}{% endblock %}
+      <footer class="foot">Flyby AI company profile. Only you can see this page. Questions? <a href="mailto:ahaan@flybyai.net">ahaan@flybyai.net</a></footer>
+    </main>
+  </div>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    const toast = document.getElementById('toast');
+    let toastTimer = null;
+    function notify(message, isError) {
+      toast.textContent = message;
+      toast.classList.toggle('err', Boolean(isError));
+      toast.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toast.classList.remove('show'), 6500);
+    }
+    async function send(url, body) {
+      const isForm = body instanceof FormData;
+      try {
+        const response = await fetch(url, {
+          method: 'POST', body: isForm ? body : JSON.stringify(body || {}),
+          headers: isForm ? {} : { 'Content-Type': 'application/json' },
+        });
+        const data = await response.json().catch(() => ({}));
+        if (response.status === 401) {
+          notify(data.error || 'Your sign-in ended. Sign in again.', true);
+          setTimeout(() => { window.location.href = '/sso/console?next=/me'; }, 1800);
+          return null;
+        }
+        if (!response.ok) { notify(data.error || 'That didn’t work.', true); return null; }
+        return data;
+      } catch (err) {
+        notify('Could not reach Flyby. Check your connection and try again.', true);
+        return null;
+      }
+    }
+
+    // Profile photo
+    const photoInput = document.getElementById('photo-input');
+    document.getElementById('photo-change').addEventListener('click', () => photoInput.click());
+    photoInput.addEventListener('change', async () => {
+      const file = photoInput.files[0];
+      if (!file) return;
+      if (file.size > 8 * 1024 * 1024) { notify('That photo is over 8 MB.', true); photoInput.value = ''; return; }
+      const body = new FormData();
+      body.append('photo', file);
+      notify('Uploading…');
+      const data = await send('/me/photo', body);
+      photoInput.value = '';
+      if (data) { notify(data.message || 'Photo updated'); setTimeout(() => window.location.reload(), 900); }
+    });
+    const removePhoto = document.getElementById('photo-remove');
+    if (removePhoto) removePhoto.addEventListener('click', async () => {
+      if (!confirm('Remove your profile photo?')) return;
+      const data = await send('/me/photo/remove', {});
+      if (data) { notify(data.message || 'Removed'); setTimeout(() => window.location.reload(), 900); }
+    });
+  </script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

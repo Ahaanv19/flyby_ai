@@ -78,8 +78,9 @@ from api.email_api import email_api
 from api.company_api import company_api, review_portal
 from api.company_billing import billing_api, summary as billing_summary
 from model.billing import BillingCharge, BillingInvoice  # noqa: F401  (tables made by db.create_all)
-from model.intern import (DEFAULT_ROLE, MAX_WEEK, Intern, InternCertificate, InternHours,
-                          ensureInternColumns, format_hours)
+from model.intern import (ADMIN_ROLE, DEFAULT_ROLE, MAX_WEEK, Intern, InternCertificate,
+                          InternHours, ensureInternColumns, format_hours, new_flyby_id)
+from model.timecard import Timecard
 
 # database Initialization functions
 from model.user import User, Profile, ensureProfileColumns, initUsers
@@ -140,17 +141,22 @@ def load_user(user_id):
 def inject_user():
     # app_url: where "Open the app" links go — the deployed app in production,
     # not a hardcoded localhost address.
-    pending_portals = 0
+    pending_portals = pending_hours = 0
     if getattr(current_user, "is_authenticated", False) and current_user.is_admin():
         try:
             pending_portals = Company.query.filter_by(_status="pending").count()
         except Exception:  # noqa: BLE001 — a count must never break a page
             pending_portals = 0
+        try:
+            pending_hours = Timecard.query.filter_by(_status=Timecard.PENDING).count()
+        except Exception:  # noqa: BLE001
+            pending_hours = 0
     return dict(
         current_user=current_user,
         app_url=(current_app.config.get('APP_URL') or 'http://localhost:8080').rstrip('/'),
         signin_providers=available_providers(),
         pending_portals=pending_portals,
+        pending_hours=pending_hours,
     )
 
 
@@ -369,7 +375,8 @@ def utable():
                                    "two_factor": False, "company": None}
 
     # Sign-in portal logins for @flybyai.net Google accounts, by Flyby account.
-    sso = {row._user_id: row.read() for row in SsoAccount.query.all()}
+    # (Employees' own portal logins have no website account, so they're on the Employees page instead.)
+    sso = {row._user_id: row.read() for row in SsoAccount.query.filter(SsoAccount._user_id.isnot(None)).all()}
     from api.sso_portal import _base_url, _setting, domain as sso_domain, idp_entity_id, staff_team
     team = staff_team()
     return render_template("utable.html", user_data=users, activity=activity,
@@ -530,11 +537,15 @@ def companies_billing_remove_charge(company_id, charge_id):
 #
 # Add an employee; once their signed onboarding letter is uploaded (with the
 # entry or later on their row) the welcome email goes out and they show as
-# processed. Admins then certify hours week by week (each save emails the
-# employee a certification) and can issue a work-experience certification
-# letter (PDF, emailed as an attachment). Letters and issued certificates are
-# kept privately under instance/interns/<id>/ (on the server's data volume,
-# never in git) and only Flyby admins can open them.
+# processed. Everyone gets a Flyby ID. A processed employee can be sent a link
+# to claim a portal login with it, which opens their company profile (/me):
+# there they submit hours week by week, and an admin approves each submission
+# here (approving certifies the week and emails them, as before) or declines
+# it with a reason. Admins link their @flybyai.net Google account here once
+# it exists, and can issue a work-experience certification letter (PDF,
+# emailed as an attachment). Letters and issued certificates are kept
+# privately under instance/interns/<id>/ (on the server's data volume, never
+# in git); admins and the employee they belong to can open them.
 # ---------------------------------------------------------------------------
 
 INTERN_LETTER_MAX_BYTES = 10 * 1024 * 1024
@@ -544,7 +555,10 @@ CERT_SIGNER_NAME = os.getenv("CERT_SIGNER_NAME", "Ahaan Vaidyanathan")
 CERT_SIGNER_TITLE = os.getenv("CERT_SIGNER_TITLE", "Chief Technology Officer & Work Experience Program Director")
 CERT_CONTACT = INTERN_REPLY_TO
 CERT_TIMEZONE = "America/Los_Angeles"     # dates on emails and letters are Flyby's local dates
-MAX_WEEKLY_HOURS = 168
+# Who's emailed when an employee submits a timecard for approval.
+HOURS_APPROVER_EMAIL = os.getenv("HOURS_APPROVER_EMAIL", INTERN_REPLY_TO)
+MAX_PHOTO_BYTES = 8 * 1024 * 1024
+PHOTO_SIZE = 320                          # profile photos are kept as 320×320 JPEGs
 
 
 def _intern_or_404(intern_id):
@@ -626,18 +640,92 @@ def _send_intern_welcome(intern):
     return ok, problem
 
 
-def _employee_row(intern, hours, certificate):
+def _portal_summary(account):
+    """What the Employees page shows about a portal login (never the hash)."""
+    if account is None:
+        return None
+    return {"portalId": account._portal_id, "googleEmail": account._google_email,
+            "lastLoginAt": account.read()["lastLoginAt"], "pending": bool(account._setup_pending),
+            "hasWebsiteAccount": bool(account._user_id)}
+
+
+def _shift_text(shifts):
+    return ", ".join(f"{start}–{end}" for start, end in shifts)
+
+
+def _timecard_view(card, dates):
+    """A timecard for the Employees page and emails: its days with shifts, and totals."""
+    days = [{**day, "shiftText": _shift_text(day["shifts"])} for day in card.days(dates) if day["shifts"]]
+    return {**card.read(), "days": days, "submittedOn": _local_date(card._submitted_at or card._updated_at)}
+
+
+def _week_label(intern, week):
+    """'Week 3 (Feb 8 – Feb 14, 2027)', or 'Week 3' without a start date."""
+    from model.timecard import week_dates
+    dates = week_dates(intern._start_date, week)
+    if not dates:
+        return f"Week {week}"
+    return f"Week {week} ({dates[0]:%b} {dates[0].day} – {dates[-1]:%b} {dates[-1].day}, {dates[-1].year})"
+
+
+def _employee_row(intern, hours, certificate, pending=()):
     """Everything the Employees page shows for one person."""
+    from model.timecard import week_dates
     weeks = {entry._week: format_hours(entry._centihours) for entry in hours}
     total = sum(entry._centihours for entry in hours)
     uploader = User.by_uuid(intern._uploaded_by) if intern._uploaded_by else None
     row = {**intern.read(), "weeks": weeks, "totalHours": format_hours(total), "totalCentihours": total,
-           "uploadedBy": uploader.name if uploader else None}
+           "uploadedBy": uploader.name if uploader else None, "portal": _portal_summary(intern.portal_account()),
+           "startedOn": _local_date_of(intern._start_date),
+           "pending": [{**_timecard_view(card, week_dates(intern._start_date, card._week)),
+                        "weekLabel": _week_label(intern, card._week), "approvedHours": weeks.get(card._week)}
+                       for card in pending]}
     if certificate:
         row["certificate"] = {**certificate.read(), "issuedOn": _local_date(certificate._issued_at),
                               "url": url_for('employees_certificate_file', intern_id=intern.id,
                                              certificate_id=certificate.id)}
     return row
+
+
+def _local_date_of(day):
+    """A calendar date as 'January 25, 2027' (dates have no time zone)."""
+    return f"{day:%B} {day.day}, {day.year}" if day else None
+
+
+def _local_today():
+    """Today's date in Flyby's time zone."""
+    from datetime import timezone
+    from zoneinfo import ZoneInfo
+    from model.base import utcnow
+    now = utcnow().replace(tzinfo=timezone.utc)
+    try:
+        now = now.astimezone(ZoneInfo(CERT_TIMEZONE))
+    except Exception:  # noqa: BLE001
+        pass
+    return now.date()
+
+
+def _own_employee_row():
+    """The Employees-page row of the admin signed in to the console, if they have one."""
+    if not getattr(current_user, "is_authenticated", False):
+        return None
+    account = SsoAccount.for_user(current_user.uuid)
+    return Intern.for_portal_account(account.id) if account else None
+
+
+def _parse_start_date(raw):
+    """'2027-01-25' → (date, None); '' → (None, None); a problem to show otherwise."""
+    from datetime import date as _date
+    text = str(raw or "").strip()
+    if not text:
+        return None, None
+    try:
+        value = _date.fromisoformat(text)
+    except ValueError:
+        return None, "Enter the start date as a date."
+    if not 2020 <= value.year <= 2100:
+        return None, "Enter a real start date."
+    return value, None
 
 
 @app.route('/interns')
@@ -652,17 +740,27 @@ def interns_console():
 @admin_required
 @ip_allowlist()
 def employees_console():
-    """The Employees page: everyone added, their onboarding letter and status, the
-    hours certified each week, and their latest certification letter."""
-    hours_by_person, latest_certificate = {}, {}
+    """The Employees page: everyone added, their Flyby ID, onboarding letter and
+    status, portal login and Flyby Google account, timecards waiting for
+    approval, the hours certified each week, and their latest certification
+    letter. Admins are listed separately."""
+    hours_by_person, latest_certificate, pending_by_person = {}, {}, {}
     for entry in InternHours.query.order_by(InternHours._week).all():
         hours_by_person.setdefault(entry._intern_id, []).append(entry)
     for certificate in InternCertificate.query.order_by(InternCertificate._issued_at).all():
         latest_certificate[certificate._intern_id] = certificate
-    rows = [_employee_row(intern, hours_by_person.get(intern.id, []), latest_certificate.get(intern.id))
+    for card in (Timecard.query.filter_by(_status=Timecard.PENDING)
+                 .order_by(Timecard._week, Timecard._submitted_at).all()):
+        pending_by_person.setdefault(card._intern_id, []).append(card)
+    rows = [_employee_row(intern, hours_by_person.get(intern.id, []), latest_certificate.get(intern.id),
+                          pending_by_person.get(intern.id, []))
             for intern in Intern.query.order_by(Intern._created_at.desc()).all()]
-    return render_template("interns.html", employees=rows, max_week=MAX_WEEK,
-                           max_hours=MAX_WEEKLY_HOURS, stats=_system_stats())
+    from api.sso_portal import CLAIM_DAYS, domain as sso_domain
+    own = _own_employee_row()
+    return render_template("interns.html", employees=[row for row in rows if not row["isAdmin"]],
+                           admins=[row for row in rows if row["isAdmin"]], max_week=MAX_WEEK,
+                           pending_total=sum(len(row["pending"]) for row in rows), sso_domain=sso_domain(),
+                           claim_days=CLAIM_DAYS, own_row_id=own.id if own else None, stats=_system_stats())
 
 
 @app.route('/employees', methods=['POST'])
@@ -678,11 +776,17 @@ def employees_add():
     name = (request.form.get('name') or '').strip()[:120]
     email = (request.form.get('email') or '').strip().lower()
     role = (request.form.get('role') or '').strip()[:80] or DEFAULT_ROLE
+    start_date, start_problem = _parse_start_date(request.form.get('startDate'))
     letter = request.files.get('letter')
     if not name:
         return jsonify({'error': "Enter the employee's name."}), 400
     if not _re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email) or len(email) > 255:
         return jsonify({'error': 'Enter a valid email address.'}), 400
+    if start_problem:
+        return jsonify({'error': start_problem}), 400
+    if role.lower() == ADMIN_ROLE.lower():
+        return jsonify({'error': 'Admins are listed from their console portal login, not added here. '
+                                 'Choose their job title as the role.'}), 400
     data = None
     if letter is not None and letter.filename:
         data, problem = _read_intern_letter(letter)
@@ -691,7 +795,8 @@ def employees_add():
     if Intern.query.filter(db.func.lower(Intern._email) == email).first():
         return jsonify({'error': f'{email} is already on the list.'}), 409
 
-    intern = Intern(_name=name, _email=email, _role=role, _uploaded_by=current_user.uuid)
+    intern = Intern(_name=name, _email=email, _role=role, _uploaded_by=current_user.uuid, _flyby_id=new_flyby_id(),
+                    _start_date=start_date)
     db.session.add(intern)
     db.session.flush()
     if data is not None:
@@ -776,78 +881,25 @@ def employees_resend(intern_id):
     return jsonify({'error': f"The email didn't send: {problem}"}), 502
 
 
-def _parse_hours(raw):
-    """'12.5' → (1250, None); a problem to show otherwise. Hundredths of an hour."""
-    from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-    text = str(raw if raw is not None else "").strip()
-    if not text:
-        return None, "Enter the hours worked."
-    try:
-        value = Decimal(text)
-    except InvalidOperation:
-        return None, "Enter the hours as a number, like 12 or 12.5."
-    if not value.is_finite():
-        return None, "Enter the hours as a number, like 12 or 12.5."
-    if value < 0:
-        return None, "Hours can't be negative."
-    if value > MAX_WEEKLY_HOURS:
-        return None, f"A week has at most {MAX_WEEKLY_HOURS} hours."
-    return int((value * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)), None
-
-
-@app.route('/employees/<intern_id>/hours', methods=['POST'])
-@login_required
-@admin_required
-@ip_allowlist()
-def employees_save_hours(intern_id):
-    """Certify an employee's hours for one week (1–30) and email them the
-    certification. Saving a week already logged updates it; 0 clears a week
-    logged by mistake (no email)."""
+def _certify_hours(intern, week, centihours, reviewer_uuid):
+    """
+    Certify an employee's hours for one week and email them the certification
+    (what Save hours used to do, now run when an admin approves hours the
+    employee submitted). Returns (changed, ok, problem, total centihours):
+    certifying the hours a week already has changes nothing and sends nothing.
+    """
     from api import mailer
     from api.email_templates import hours_certified
     from model.base import utcnow
-    if not _same_origin():
-        return jsonify({'error': 'Request refused.'}), 403
-    intern = _intern_or_404(intern_id)
-    if intern is None:
-        return jsonify({'error': 'No such employee.'}), 404
-    body = request.get_json(silent=True) or {}
-    try:
-        week = int(body.get('week'))
-    except (TypeError, ValueError):
-        week = 0
-    if not 1 <= week <= MAX_WEEK:
-        return jsonify({'error': f'Choose a week from 1 to {MAX_WEEK}.'}), 400
-    centihours, problem = _parse_hours(body.get('hours'))
-    if problem:
-        return jsonify({'error': problem}), 400
-
     entry = InternHours.query.filter_by(_intern_id=intern.id, _week=week).first()
-
-    def payload(message, emailed):
-        hours = intern.hours()
-        return {'message': message, 'emailed': emailed, 'week': week,
-                'weeks': {e._week: format_hours(e._centihours) for e in hours},
-                'totalHours': format_hours(sum(e._centihours for e in hours))}
-
-    if centihours == 0:
-        if entry is None:
-            return jsonify({'error': 'Enter more than 0 hours.'}), 400
-        db.session.delete(entry)
-        db.session.commit()
-        AuditLog.record(current_user.uuid, "intern_hours_cleared", True, target_type="intern",
-                        target_id=intern.id, week=week)
-        return jsonify(payload(f'Week {week} cleared for {intern._name}. No email sent.', None)), 200
     if entry is not None and entry._centihours == centihours:
-        return jsonify(payload(f'Week {week} is already certified at {format_hours(centihours)} hours. '
-                               'Nothing changed.', None)), 200
-
+        return False, None, None, intern.total_centihours()
     updated = entry is not None
     if entry is None:
         entry = InternHours(_intern_id=intern.id, _week=week)
         db.session.add(entry)
     entry._centihours = centihours
-    entry._certified_by = current_user.uuid
+    entry._certified_by = reviewer_uuid
     entry._certified_at = utcnow()
     db.session.commit()
 
@@ -860,13 +912,266 @@ def employees_save_hours(intern_id):
     entry._email_sent_at = utcnow() if ok else entry._email_sent_at
     entry._email_error = None if ok else (problem or "The email couldn't be sent.")[:255]
     db.session.commit()
-    AuditLog.record(current_user.uuid, "intern_hours_certified", True, target_type="intern", target_id=intern.id,
+    AuditLog.record(reviewer_uuid, "intern_hours_certified", True, target_type="intern", target_id=intern.id,
                     week=week, hours=format_hours(centihours), emailed=bool(ok))
+    return True, ok, problem, total
 
-    saved = f'Week {week} saved: {format_hours(centihours)} hours (total {format_hours(total)}).'
+
+def _timecard_or_none(intern, timecard_id):
+    card = db.session.get(Timecard, timecard_id)
+    if card is None or intern is None or card._intern_id != intern.id:
+        return None
+    return card
+
+
+def _weeks_payload(intern):
+    hours = intern.hours()
+    pending = Timecard.query.filter_by(_intern_id=intern.id, _status=Timecard.PENDING).count()
+    return {'weeks': {e._week: format_hours(e._centihours) for e in hours},
+            'totalHours': format_hours(sum(e._centihours for e in hours)), 'pendingCount': pending}
+
+
+def _review_problem(intern, card):
+    """Why this timecard can't be reviewed right now, or None. Any admin reviews any
+    timecard, their own included."""
+    if card is None:
+        return 'No such timecard.', 404
+    if card._status != Timecard.PENDING:
+        return f'This timecard was already {card._status if card._status != Timecard.DRAFT else "withdrawn"}.', 409
+    return None
+
+
+@app.route('/employees/<intern_id>/timecards/<timecard_id>/approve', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_approve_timecard(intern_id, timecard_id):
+    """Approve a submitted timecard: its week total is certified and they get the certification email."""
+    from model.base import utcnow
+    if not _same_origin():
+        return jsonify({'error': 'Request refused.'}), 403
+    intern = _intern_or_404(intern_id)
+    card = _timecard_or_none(intern, timecard_id)
+    problem = _review_problem(intern, card)
+    if problem:
+        return jsonify({'error': problem[0]}), problem[1]
+    week, centihours = card._week, card._centihours
+    card._status = Timecard.APPROVED
+    card._reviewed_by = current_user.uuid
+    card._reviewed_at = utcnow()
+    db.session.commit()
+    changed, ok, problem, total = _certify_hours(intern, week, centihours, current_user.uuid)
+    AuditLog.record(current_user.uuid, "timecard_approved", True, target_type="intern", target_id=intern.id,
+                    week=week, hours=format_hours(centihours), timecard_id=card.id)
+
+    payload = {**_weeks_payload(intern), 'week': week, 'emailed': ok}
+    if not changed:
+        return jsonify({**payload, 'message': f'Approved. Week {week} was already certified at '
+                                              f'{format_hours(centihours)} hours, so no email was sent.'}), 200
+    saved = (f'Week {week} approved for {intern._name}: {format_hours(centihours)} hours '
+             f'(total {format_hours(total)}).')
     if ok:
-        return jsonify(payload(f'{saved} Certification emailed to {intern._email}.', True)), 200
-    return jsonify(payload(f"{saved} The certification email didn't send: {problem}", False)), 200
+        return jsonify({**payload, 'message': f'{saved} Certification emailed to {intern._email}.'}), 200
+    return jsonify({**payload, 'message': f"{saved} The certification email didn't send: {problem}"}), 200
+
+
+@app.route('/employees/<intern_id>/timecards/<timecard_id>/decline', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_decline_timecard(intern_id, timecard_id):
+    """Decline a submitted timecard, with a reason that's emailed to them."""
+    from api import mailer
+    from api.email_templates import hours_declined
+    from api.sso_portal import _base_url
+    from model.base import utcnow
+    from model.timecard import MAX_NOTE
+    if not _same_origin():
+        return jsonify({'error': 'Request refused.'}), 403
+    intern = _intern_or_404(intern_id)
+    card = _timecard_or_none(intern, timecard_id)
+    problem = _review_problem(intern, card)
+    if problem:
+        return jsonify({'error': problem[0]}), problem[1]
+    reason = ((request.get_json(silent=True) or {}).get('reason') or '').strip()
+    if not reason:
+        return jsonify({'error': 'Say why, so they can fix it. It goes in the email to them.'}), 400
+    if len(reason) > MAX_NOTE:
+        return jsonify({'error': f'Keep the reason under {MAX_NOTE} characters.'}), 400
+    card._status = Timecard.DECLINED
+    card._reviewed_by = current_user.uuid
+    card._reviewed_at = utcnow()
+    card._decline_reason = reason
+    db.session.commit()
+    subject, text, html = hours_declined(intern._name, card._week, format_hours(card._centihours), reason,
+                                         f"{_base_url()}/me/timecard?week={card._week}")
+    ok, problem = mailer.send_now(intern._email, subject, text, html, kind="hours_declined",
+                                  reply_to=INTERN_REPLY_TO)
+    AuditLog.record(current_user.uuid, "timecard_declined", True, target_type="intern", target_id=intern.id,
+                    week=card._week, timecard_id=card.id, emailed=bool(ok))
+    payload = {**_weeks_payload(intern), 'week': card._week, 'emailed': ok}
+    done = f'Week {card._week} declined for {intern._name}.'
+    if ok:
+        return jsonify({**payload, 'message': f'{done} They were emailed the reason.'}), 200
+    return jsonify({**payload, 'message': f"{done} The email to them didn't send: {problem}"}), 200
+
+
+@app.route('/employees/<intern_id>/start-date', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_start_date(intern_id):
+    """Set (or clear) an employee's start date: Week 1 of their timecard starts on it."""
+    if not _same_origin():
+        return jsonify({'error': 'Request refused.'}), 403
+    intern = _intern_or_404(intern_id)
+    if intern is None:
+        return jsonify({'error': 'No such employee.'}), 404
+    start_date, problem = _parse_start_date((request.get_json(silent=True) or {}).get('startDate'))
+    if problem:
+        return jsonify({'error': problem}), 400
+    intern._start_date = start_date
+    db.session.commit()
+    AuditLog.record(current_user.uuid, "employee_start_date", True, target_type="intern", target_id=intern.id,
+                    start_date=start_date.isoformat() if start_date else None)
+    if start_date is None:
+        return jsonify({'message': f"{intern._name}'s start date was cleared."}), 200
+    return jsonify({'message': f"{intern._name} starts {_local_date_of(start_date)}: Week 1 of their timecard "
+                               "begins that day.", 'startDate': start_date.isoformat()}), 200
+
+
+@app.route('/employees/<intern_id>/photo')
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_photo(intern_id):
+    """An employee's profile photo, for the Employees page."""
+    intern = _intern_or_404(intern_id)
+    if intern is None:
+        abort(404)
+    return _send_photo(intern)
+
+
+@app.route('/employees/<intern_id>/portal-invite', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_portal_invite(intern_id):
+    """
+    Email a processed employee their Flyby ID and a link to claim their portal
+    login. Sending again replaces the earlier link. If the email can't be sent,
+    the link comes back for the admin to pass on privately.
+
+    An admin whose portal login was made but never set up (still waiting) gets
+    the same email: the link finishes that login, keeping its console access
+    and Google link. ``sendTo`` sends it to another address this once (for
+    someone who can't open their @flybyai.net inbox before they're set up).
+    """
+    import re as _re
+    from api import mailer
+    from api.email_templates import portal_invite
+    from api.sso_portal import CLAIM_DAYS, _base_url, domain as sso_domain, new_claim_link, renew_setup
+    from model.base import utcnow
+    if not _same_origin():
+        return jsonify({'error': 'Request refused.'}), 403
+    intern = _intern_or_404(intern_id)
+    if intern is None:
+        return jsonify({'error': 'No such employee.'}), 404
+    account = intern.portal_account()
+    if account is not None and not account._setup_pending:
+        if intern.is_admin_row:
+            return jsonify({'error': f'{intern._name} already has a portal login.'}), 409
+        return jsonify({'error': f'{intern._name} already claimed their portal login.'}), 409
+    if account is None and intern.is_admin_row:
+        return jsonify({'error': 'Admins are listed from their portal logins; this one has none.'}), 409
+    if account is None and not intern.processed:
+        return jsonify({'error': 'Process them first: upload their signed letter so the welcome email goes out.'}), 400
+    send_to = str((request.get_json(silent=True) or {}).get('sendTo') or '').strip().lower() or intern._email
+    if not _re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", send_to) or len(send_to) > 255:
+        return jsonify({'error': 'Enter a valid email address to send it to.'}), 400
+    if not intern._flyby_id:
+        intern._flyby_id = new_flyby_id()
+    link = new_claim_link(intern)
+    db.session.commit()                       # the new link is the only one that works from here
+    if account is not None:
+        renew_setup(account)                  # and any setup email sent before this stops working
+    subject, text, html = portal_invite(intern._name, intern._flyby_id, link, f"{_base_url()}/sso/console",
+                                        days=CLAIM_DAYS, google_domain=sso_domain(),
+                                        google_email=account._google_email if account else None,
+                                        console=bool(account and account._user_id))
+    ok, problem = mailer.send_now(send_to, subject, text, html, kind="employee_portal_invite",
+                                  reply_to=INTERN_REPLY_TO)
+    if ok:
+        intern._portal_invite_sent_at = utcnow()
+        intern._portal_invites_sent = (intern._portal_invites_sent or 0) + 1
+        intern._portal_invite_error = None
+    else:
+        intern._portal_invite_error = (problem or "The email couldn't be sent.")[:255]
+    db.session.commit()
+    AuditLog.record(current_user.uuid, "employee_portal_invite", bool(ok), target_type="intern",
+                    target_id=intern.id, error=None if ok else intern._portal_invite_error)
+    if ok:
+        return jsonify({'message': f'Portal setup link sent to {send_to} with Flyby ID {intern._flyby_id}.',
+                        'emailed': True, 'sentAt': intern.read()['portalInviteSentAt']}), 200
+    return jsonify({'message': "The email couldn't be sent. Pass this link on privately (it works for "
+                               f"{CLAIM_DAYS} days, with Flyby ID {intern._flyby_id}).",
+                    'emailed': False, 'problem': problem, 'claimLink': link}), 200
+
+
+@app.route('/employees/<intern_id>/google', methods=['POST', 'DELETE'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_google(intern_id):
+    """
+    Link the employee's @flybyai.net Google account to their portal login (POST)
+    and email their personal address that it's ready; or unlink it (DELETE).
+    Make the account in Google Admin first. Admins' links are on Accounts.
+    """
+    from api import mailer
+    from api.email_templates import google_account_ready
+    from api.sso_portal import PortalError, _base_url, link_google_account, unlink_google_account
+    from model.base import utcnow
+    if not _same_origin():
+        return jsonify({'error': 'Request refused.'}), 403
+    intern = _intern_or_404(intern_id)
+    if intern is None:
+        return jsonify({'error': 'No such employee.'}), 404
+    if intern.is_admin_row:
+        return jsonify({'error': "Admins' Google accounts are managed on the Accounts page."}), 409
+    account = intern.portal_account()
+    if account is None:
+        return jsonify({'error': 'They need to claim their portal login first. Send them the setup link.'}), 400
+    if request.method == 'DELETE':
+        if not account._google_email:
+            return jsonify({'error': 'No Google account is linked.'}), 404
+        email = account._google_email
+        unlink_google_account(account)
+        intern._google_linked_at = None
+        db.session.commit()
+        AuditLog.record(current_user.uuid, "employee_google_unlinked", True, target_type="intern",
+                        target_id=intern.id, google_email=email)
+        return jsonify({'message': f'{email} unlinked. Their portal login still opens their company profile.'}), 200
+
+    try:
+        email = link_google_account(account, (request.get_json(silent=True) or {}).get('googleEmail'))
+    except PortalError as error:
+        return jsonify({'error': str(error)}), 400
+    intern._google_linked_at = utcnow()
+    db.session.commit()
+    subject, text, html = google_account_ready(intern._name, email, account._portal_id, f"{_base_url()}/sso/console")
+    ok, problem = mailer.send_now(intern._email, subject, text, html, kind="employee_google_ready",
+                                  reply_to=INTERN_REPLY_TO)
+    intern._google_notice_sent_at = utcnow() if ok else intern._google_notice_sent_at
+    intern._google_notice_error = None if ok else (problem or "The email couldn't be sent.")[:255]
+    db.session.commit()
+    AuditLog.record(current_user.uuid, "employee_google_linked", True, target_type="intern", target_id=intern.id,
+                    google_email=email, emailed=bool(ok))
+    if ok:
+        return jsonify({'message': f'{email} linked. {intern._name} was emailed at {intern._email} that it\'s ready.',
+                        'googleEmail': email, 'emailed': True}), 200
+    return jsonify({'message': f"{email} linked, but the email to {intern._email} didn't send: {problem}",
+                    'googleEmail': email, 'emailed': False}), 200
 
 
 def _certificate_pdf(intern, number, issued_on):
@@ -978,6 +1283,429 @@ def employees_certificate_file(intern_id, certificate_id):
     return _send_private_pdf(certificate._file_path, _certificate_filename(intern))
 
 
+# ---------------------------------------------------------------------------
+# Company profile (/me): an employee's own page, like UCPath with a CalTime
+# timecard. It's the only page an employee's portal login opens; admins open
+# theirs from the console menu (My profile) and keep the console.
+#
+# Employees get their own session (api.sso_portal.employee_session), never
+# Flask-Login, so no console page or admin action is reachable from it.
+# Admins come through their console sign-in. Either way the page is about the
+# signed-in person's own Employees-page row, and nobody else's.
+# ---------------------------------------------------------------------------
+
+def _portal_person():
+    """(portal login, employee row, is_admin) for whoever is signed in to the company profile."""
+    from api.sso_portal import employee_session
+    account, employee = employee_session()
+    if employee is not None:
+        return account, employee, False
+    if getattr(current_user, "is_authenticated", False) and current_user.is_admin():
+        account = SsoAccount.for_user(current_user.uuid)
+        return account, (Intern.for_portal_account(account.id) if account else None), True
+    return None, None, False
+
+
+def _portal_signed_out():
+    return redirect('/sso/console?next=/me')
+
+
+def _profile_response(response):
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "same-origin"
+    return response
+
+
+def _person_view(account, employee, is_admin):
+    """The identity shown top left on every profile page."""
+    name = employee._name.strip()
+    initials = "".join(part[:1] for part in name.split()[:2]).upper() or "?"
+    photo = f"/me/photo?v={int(employee._photo_updated_at.timestamp())}" if employee._photo_path else None
+    if photo is None and is_admin:
+        profile = current_user.profile if getattr(current_user, "is_authenticated", False) else None
+        photo = profile.avatar_url if profile and profile.avatar_url else None
+    return {"name": name, "firstName": name.split()[0] if name else "", "initials": initials, "role": employee.role,
+            "flybyId": employee._flyby_id, "photo": photo, "hasOwnPhoto": bool(employee._photo_path),
+            "isAdmin": is_admin, "portalId": account._portal_id if account else None}
+
+
+def _render_portal(template, account, employee, is_admin, **context):
+    from api.sso_portal import domain as sso_domain
+    page = render_template(template, person=_person_view(account, employee, is_admin), sso_domain=sso_domain(),
+                           **context)
+    return _profile_response(app.make_response(page))
+
+
+def _no_profile_page():
+    """An admin who isn't on the Employees list has no company profile yet."""
+    page = render_template("portal/no_profile.html")
+    return _profile_response(app.make_response((page, 404)))
+
+
+def _hours_summary(employee):
+    """Certified total and how many weeks are approved, waiting and in draft."""
+    hours = employee.hours()
+    cards = Timecard.query.filter(Timecard._intern_id == employee.id, Timecard._status.in_(Timecard.OPEN)).all()
+    return {"total": format_hours(sum(e._centihours for e in hours)), "weeksApproved": len(hours),
+            "waiting": sum(1 for c in cards if c._status == Timecard.PENDING),
+            "drafts": sum(1 for c in cards if c._status == Timecard.DRAFT)}
+
+
+@app.route('/me')
+def employee_profile():
+    """The company profile: their information, job details, hours at a glance and documents."""
+    account, employee, is_admin = _portal_person()
+    if account is None and employee is None and not is_admin:
+        return _portal_signed_out()
+    if employee is None:
+        return _no_profile_page()
+    from model.timecard import week_for
+    certificates = [{**certificate.read(), "issuedOn": _local_date(certificate._issued_at),
+                     "url": url_for('employee_certificate', certificate_id=certificate.id)}
+                    for certificate in InternCertificate.query.filter_by(_intern_id=employee.id)
+                    .order_by(InternCertificate._issued_at.desc()).all()]
+    details = {
+        "email": employee._email, "googleEmail": account._google_email if account else None,
+        "processedOn": _local_date(employee._email_sent_at) if employee.processed else None,
+        "startedOn": _local_date_of(employee._start_date), "addedOn": _local_date(employee._created_at),
+        "hasLetter": bool(employee._letter_path),
+        "lastLogin": _local_date(account._last_login_at) if account and account._last_login_at else None,
+        "currentWeek": week_for(employee._start_date, _local_today(), MAX_WEEK),
+    }
+    return _render_portal("portal/profile.html", account, employee, is_admin, active="profile", details=details,
+                          hours=_hours_summary(employee), certificates=certificates)
+
+
+def _week_states(employee):
+    """Each week's state for the week picker and the All weeks table: {week: {...}}."""
+    from model.timecard import week_dates
+    certified = {entry._week: entry for entry in employee.hours()}
+    cards = Timecard.query.filter_by(_intern_id=employee.id).order_by(Timecard._updated_at).all()
+    open_cards, reviewed = {}, {}
+    for card in cards:
+        if card._status in Timecard.OPEN:
+            open_cards[card._week] = card
+        else:
+            reviewed[card._week] = card
+    states = {}
+    for week in range(1, MAX_WEEK + 1):
+        dates = week_dates(employee._start_date, week)
+        open_card, last, entry = open_cards.get(week), reviewed.get(week), certified.get(week)
+        status = (open_card._status if open_card else (last._status if last else None))
+        if status is None and entry is not None:
+            status = Timecard.APPROVED
+        states[week] = {
+            "week": week, "status": status,
+            "range": (f"{dates[0]:%b} {dates[0].day} – {dates[-1]:%b} {dates[-1].day}" if dates else None),
+            "certified": f"{entry._centihours / 100:.2f}" if entry else None,
+            "hours": (open_card.hours if open_card else (last.hours if last else None)),
+        }
+    return states
+
+
+@app.route('/me/timecard')
+def employee_timecard():
+    """The CalTime-style timecard for one week: clock-in and clock-out times for each day,
+    with shift, daily and week totals, saved as a draft or submitted for approval."""
+    from model.timecard import MAX_NOTE, MAX_SHIFTS, week_dates, week_for
+    account, employee, is_admin = _portal_person()
+    if account is None and employee is None and not is_admin:
+        return _portal_signed_out()
+    if employee is None:
+        return _no_profile_page()
+    today = _local_today()
+    current = week_for(employee._start_date, today, MAX_WEEK)
+    try:
+        week = int(request.args.get('week') or 0)
+    except ValueError:
+        week = 0
+    states = _week_states(employee)
+    if not 1 <= week <= MAX_WEEK:
+        # This week if the start date is set, else the first week not done yet.
+        week = current or next((w for w, st in states.items() if st["status"] not in ("approved", "pending")), 1)
+    dates = week_dates(employee._start_date, week)
+    open_card = Timecard.open_for(employee.id, week)
+    last = Timecard.last_reviewed(employee.id, week)
+    certified = InternHours.query.filter_by(_intern_id=employee.id, _week=week).first()
+    shown = open_card or last
+    card = {
+        "week": week, "status": open_card._status if open_card else (last._status if last else "new"),
+        "days": (shown.days(dates) if shown else Timecard().days(dates)),
+        "note": shown._note if shown else "", "hours": shown.hours if shown else "0.00",
+        "submittedOn": _local_date(shown._submitted_at) if shown and shown._submitted_at else None,
+        "savedOn": _local_date(shown._updated_at) if shown else None,
+        "reviewedOn": _local_date(last._reviewed_at) if last and last._reviewed_at else None,
+        "declineReason": last._decline_reason if last and last._status == Timecard.DECLINED else None,
+        "lastStatus": last._status if last else None,
+        "certified": format_hours(certified._centihours) if certified else None,
+        "certifiedOn": _local_date(certified._certified_at) if certified else None,
+        "range": states[week]["range"], "year": dates[-1].year if dates else None,
+        "startsOn": _local_date_of(dates[0]) if dates and dates[0] > today else None,
+        "future": [bool(dates and day > today) for day in (dates or [None] * 7)],
+        "todayIndex": next((index for index, day in enumerate(dates or []) if day == today), None),
+    }
+    return _render_portal("portal/timecard.html", account, employee, is_admin, active="timecard", card=card,
+                          weeks=list(states.values()), current_week=current, max_week=MAX_WEEK, max_note=MAX_NOTE,
+                          max_shifts=MAX_SHIFTS, start_date=_local_date_of(employee._start_date),
+                          total=_hours_summary(employee)["total"])
+
+
+def _notify_timecard_submitted(employee, card, correction):
+    """Email the approver that a timecard is waiting. Records the outcome on the timecard."""
+    from api import mailer
+    from api.email_templates import hours_submitted
+    from api.sso_portal import _base_url
+    from model.base import utcnow
+    from model.timecard import week_dates
+    dates = week_dates(employee._start_date, card._week)
+    days = [(day["label"], _shift_text(day["shifts"]), f'{day["hours"]} h') for day in card.days(dates) if day["shifts"]]
+    subject, text, html = hours_submitted(employee._name, card._week, format_hours(card._centihours), card._note,
+                                          f"{_base_url()}/employees", correction=correction, days=days,
+                                          week_label=_week_label(employee, card._week))
+    ok, problem = mailer.send_now(HOURS_APPROVER_EMAIL, subject, text, html, kind="hours_submitted",
+                                  reply_to=employee._email)
+    card._notified_at = utcnow() if ok else card._notified_at
+    card._notify_error = None if ok else (problem or "The email couldn't be sent.")[:255]
+    db.session.commit()
+
+
+def _portal_post_guard():
+    """The signed-in person for a company-profile action, or (None, error response)."""
+    account, employee, is_admin = _portal_person()
+    if employee is None:
+        if is_admin:
+            return None, (jsonify({'error': "You're not on the Employees list, so you have no timecard."}), 404)
+        return None, (jsonify({'error': 'Your sign-in ended. Sign in again.'}), 401)
+    if not _same_origin():
+        return None, (jsonify({'error': 'Request refused.'}), 403)
+    return (account, employee, is_admin), None
+
+
+@app.route('/me/timecard', methods=['POST'])
+@limiter.limit("60 per minute; 600 per day")
+def employee_save_timecard():
+    """Save a week's timecard as a draft, or submit it for approval (action: save | submit)."""
+    from model.base import utcnow
+    from model.timecard import MAX_NOTE, TimecardError, minutes_to_centihours, parse_entries, week_dates
+    person, error = _portal_post_guard()
+    if error:
+        return error
+    _account, employee, _is_admin = person
+    if not request.is_json:
+        return jsonify({'error': 'Request refused.'}), 403
+    body = request.get_json(silent=True) or {}
+    try:
+        week = int(body.get('week'))
+    except (TypeError, ValueError):
+        week = 0
+    if not 1 <= week <= MAX_WEEK:
+        return jsonify({'error': f'Choose a week from 1 to {MAX_WEEK}.'}), 400
+    action = body.get('action')
+    if action not in ('save', 'submit'):
+        return jsonify({'error': 'Request refused.'}), 400
+    note = (body.get('note') or '').strip()
+    if len(note) > MAX_NOTE:
+        return jsonify({'error': f'Keep the note under {MAX_NOTE} characters.'}), 400
+    dates, today = week_dates(employee._start_date, week), _local_today()
+    if dates and dates[0] > today:
+        return jsonify({'error': f'Week {week} starts {_local_date_of(dates[0])}. Log hours once it has started.'}), 400
+    try:
+        entries, minutes = parse_entries(body.get('entries'), dates, today)
+    except TimecardError as problem:
+        return jsonify({'error': str(problem)}), 400
+
+    card = Timecard.open_for(employee.id, week)
+    if card is not None and card._status == Timecard.PENDING:
+        return jsonify({'error': f'Week {week} is waiting for approval. Withdraw it to make changes.'}), 409
+    certified = InternHours.query.filter_by(_intern_id=employee.id, _week=week).first()
+    if action == 'submit':
+        if minutes == 0:
+            return jsonify({'error': 'Add at least one shift before submitting.'}), 400
+        if certified is not None and certified._centihours == minutes_to_centihours(minutes):
+            return jsonify({'error': f'Week {week} is already approved at {format_hours(certified._centihours)} '
+                                     'hours. Change a shift to submit a correction.'}), 409
+    if minutes == 0 and not note:
+        if card is not None:            # an empty draft is just removed
+            db.session.delete(card)
+            db.session.commit()
+            return jsonify({'message': f'Week {week} draft cleared.', 'status': 'new'}), 200
+        return jsonify({'message': 'Nothing to save yet: add a shift first.', 'status': 'new'}), 200
+
+    if card is None:
+        card = Timecard(_intern_id=employee.id, _week=week, _status=Timecard.DRAFT)
+        db.session.add(card)
+    card.set_entries(entries, minutes)
+    card._note = note or None
+    card._updated_at = utcnow()
+    if action == 'save':
+        card._status = Timecard.DRAFT
+        db.session.commit()
+        return jsonify({'message': f'Week {week} saved: {card.hours} hours. Submit it when the week is done.',
+                        'status': card._status, 'hours': card.hours}), 200
+
+    card._status = Timecard.PENDING
+    card._submitted_at = utcnow()
+    db.session.commit()
+    _notify_timecard_submitted(employee, card, correction=certified is not None)
+    AuditLog.record(current_user.uuid if getattr(current_user, "is_authenticated", False) else None,
+                    "timecard_submitted", True, target_type="intern", target_id=employee.id, week=week,
+                    hours=card.hours)
+    what = 'Correction for week' if certified is not None else 'Week'
+    return jsonify({'message': f'{what} {week} submitted: {card.hours} hours. You\'ll get an email once '
+                               'it\'s reviewed.', 'status': card._status, 'hours': card.hours}), 200
+
+
+@app.route('/me/timecard/withdraw', methods=['POST'])
+@limiter.limit("60 per minute")
+def employee_withdraw_timecard():
+    """Take a submitted timecard back to edit it (it goes back to being a draft)."""
+    from model.base import utcnow
+    person, error = _portal_post_guard()
+    if error:
+        return error
+    _account, employee, _is_admin = person
+    try:
+        week = int((request.get_json(silent=True) or {}).get('week'))
+    except (TypeError, ValueError):
+        week = 0
+    card = Timecard.open_for(employee.id, week) if 1 <= week <= MAX_WEEK else None
+    if card is None or card._status != Timecard.PENDING:
+        return jsonify({'error': 'There\'s no submitted timecard to withdraw for that week.'}), 409
+    card._status = Timecard.DRAFT
+    card._submitted_at = None
+    card._updated_at = utcnow()
+    db.session.commit()
+    return jsonify({'message': f'Week {week} withdrawn. It\'s a draft again: change it and submit it again.',
+                    'status': card._status}), 200
+
+
+def _photo_file(employee):
+    path = os.path.realpath(os.path.join(app.instance_path, employee._photo_path or ""))
+    root = os.path.realpath(os.path.join(app.instance_path, "interns"))
+    return path if employee._photo_path and path.startswith(root + os.sep) and os.path.isfile(path) else None
+
+
+def _send_photo(employee):
+    from flask import send_file
+    path = _photo_file(employee)
+    if path is None:
+        abort(404)
+    response = send_file(path, mimetype="image/jpeg", max_age=0)
+    response.headers["Cache-Control"] = "private, max-age=300"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+def _square_photo(data):
+    """A 320×320 JPEG made from an uploaded photo, or raise ValueError saying what's wrong.
+    Re-encoding keeps only the pixels (no metadata, nothing else from the upload)."""
+    from io import BytesIO
+    from PIL import Image, ImageOps, UnidentifiedImageError
+    try:
+        image = Image.open(BytesIO(data))
+        if image.format not in ("JPEG", "PNG", "WEBP", "GIF"):
+            raise ValueError("Use a JPG, PNG or WebP photo.")
+        if image.width * image.height > 40_000_000:
+            raise ValueError("That photo is too large. Use one under 40 megapixels.")
+        image = ImageOps.exif_transpose(image)
+        if image.mode in ("RGBA", "LA", "P"):
+            image = image.convert("RGBA")
+            backdrop = Image.new("RGB", image.size, (255, 255, 255))
+            backdrop.paste(image, mask=image.split()[-1])
+            image = backdrop
+        image = ImageOps.fit(image.convert("RGB"), (PHOTO_SIZE, PHOTO_SIZE), Image.LANCZOS)
+        out = BytesIO()
+        image.save(out, "JPEG", quality=88, optimize=True)
+        return out.getvalue()
+    except ValueError:
+        raise
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError, SyntaxError):
+        raise ValueError("That file isn't a photo we can read. Use a JPG, PNG or WebP.")
+
+
+@app.route('/me/photo')
+def employee_photo():
+    """The signed-in person's profile photo."""
+    account, employee, is_admin = _portal_person()
+    if employee is None:
+        abort(404)
+    return _send_photo(employee)
+
+
+@app.route('/me/photo', methods=['POST'])
+@limiter.limit("20 per hour")
+def employee_upload_photo():
+    """Upload a profile photo (cropped to a square)."""
+    from model.base import utcnow
+    person, error = _portal_post_guard()
+    if error:
+        return error
+    _account, employee, _is_admin = person
+    upload = request.files.get('photo')
+    if upload is None or not upload.filename:
+        return jsonify({'error': 'Choose a photo.'}), 400
+    data = upload.read(MAX_PHOTO_BYTES + 1)
+    if len(data) > MAX_PHOTO_BYTES:
+        return jsonify({'error': 'That photo is over 8 MB.'}), 400
+    try:
+        jpeg = _square_photo(data)
+    except ValueError as problem:
+        return jsonify({'error': str(problem)}), 400
+    path = _private_write(os.path.join(app.instance_path, "interns", employee.id), "photo.jpg", jpeg)
+    employee._photo_path = os.path.relpath(path, app.instance_path)
+    employee._photo_updated_at = utcnow()
+    db.session.commit()
+    return jsonify({'message': 'Photo updated.'}), 200
+
+
+@app.route('/me/photo/remove', methods=['POST'])
+def employee_remove_photo():
+    person, error = _portal_post_guard()
+    if error:
+        return error
+    _account, employee, _is_admin = person
+    path = _photo_file(employee)
+    if path:
+        os.remove(path)
+    employee._photo_path = None
+    employee._photo_updated_at = None
+    db.session.commit()
+    return jsonify({'message': 'Photo removed.'}), 200
+
+
+@app.route('/me/letter')
+def employee_letter():
+    """The signed-in person's own signed onboarding letter."""
+    _account, employee, _is_admin = _portal_person()
+    if employee is None:
+        return _portal_signed_out()
+    return _send_private_pdf(employee._letter_path, employee._letter_filename or "onboarding-letter.pdf")
+
+
+@app.route('/me/certificates/<certificate_id>')
+def employee_certificate(certificate_id):
+    """A certification letter issued to the signed-in person (the exact PDF that was emailed)."""
+    _account, employee, _is_admin = _portal_person()
+    if employee is None:
+        return _portal_signed_out()
+    certificate = db.session.get(InternCertificate, certificate_id)
+    if certificate is None or certificate._intern_id != employee.id:
+        abort(404)
+    return _send_private_pdf(certificate._file_path, _certificate_filename(employee))
+
+
+@app.route('/me/logout', methods=['POST'])
+def employee_logout():
+    """Sign out of the company profile and the portal on this browser (admins: the console too)."""
+    from api.sso_portal import end_employee_session, forget
+    if not _same_origin():
+        return jsonify({'error': 'Request refused.'}), 403
+    end_employee_session()
+    if getattr(current_user, "is_authenticated", False):
+        logout_user()
+    return forget(redirect('/sso/console'))
+
+
 @app.route('/companies/<company_id>/<decision>', methods=['POST'])
 @login_required
 @admin_required
@@ -1054,14 +1782,14 @@ def _same_origin():
 @ip_allowlist()
 def sso_link(user_id):
     """
-    Link an @flybyai.net Google account to this Flyby account (POST), or remove
-    the portal login (DELETE). Linking emails the address on the Flyby account
-    a one-time link to choose their own portal ID and password; if that email
-    can't be sent, the link comes back here for the admin to pass on.
+    Remove an account's portal login (DELETE). Linking a Flyby Google account
+    (POST) moved to the Employees page, next to each employee; it's refused here.
     """
-    from api.sso_portal import PortalError, invite_account, join_staff_team, unlink_account
+    from api.sso_portal import unlink_account
     if not _same_origin():
         return jsonify({'error': 'Request refused.'}), 403
+    if request.method == 'POST':
+        return jsonify({'error': LINK_ON_EMPLOYEES}), 410
     user = User.query.get(user_id)
     if not user:
         return jsonify({'error': 'User not found'}), 404
@@ -1073,18 +1801,10 @@ def sso_link(user_id):
         unlink_account(account)
         AuditLog.record(current_user.uuid, "sso_portal_unlinked", True, target_id=user.uuid, google_email=email)
         return jsonify({'message': f'{email} unlinked. Its portal login no longer works.'}), 200
-    data = request.get_json(silent=True) or {}
-    try:
-        account = invite_account(user, data.get('googleEmail'), admin_uuid=current_user.uuid)
-    except PortalError as error:
-        return jsonify({'error': str(error)}), 400
-    AuditLog.record(current_user.uuid, "sso_portal_linked", True, target_id=user.uuid,
-                    google_email=account._google_email, setup="email")
-    # A portal login makes them Flyby staff: into the staff team, unless they're in a company already.
-    joined = join_staff_team(user)
-    result = _send_portal_setup(user, account)
-    result['team'] = joined._name if joined else None
-    return jsonify(result), 201
+
+
+LINK_ON_EMPLOYEES = ("Flyby Google accounts are linked on the Employees page now, next to each employee: add "
+                     "them there, send their portal setup link, then link their Google account.")
 
 
 @app.route('/users/sso/new', methods=['POST'])
@@ -1092,59 +1812,11 @@ def sso_link(user_id):
 @admin_required
 @ip_allowlist()
 def sso_new_teammate():
-    """
-    Add a teammate in one step: create their Flyby account under their
-    @flybyai.net address, link that address to a portal login, put them in the
-    staff team, and send them the link to choose their portal ID and password.
-
-    Their @flybyai.net inbox can't be opened until the portal login works, so
-    the link goes to the personal email given here; with none, it comes back
-    for the admin to pass on privately.
-    """
-    import secrets as _secrets
-    from api.auth import EMAIL_PATTERN, _provision_account
-    from api.sso_portal import PortalError, invite_account, join_staff_team, valid_google_email
+    """Adding a teammate here was replaced by the Employees page (add them, send their portal
+    setup link, then link their Flyby Google account). Refused."""
     if not _same_origin():
         return jsonify({'error': 'Request refused.'}), 403
-    data = request.get_json(silent=True) or {}
-    name = (data.get('name') or '').strip()[:120]
-    google_email = valid_google_email(data.get('googleEmail'))
-    send_to = (data.get('sendTo') or '').strip().lower()
-    from api.sso_portal import domain as sso_domain
-    if not name:
-        return jsonify({'error': 'Enter their name.'}), 400
-    if not google_email:
-        return jsonify({'error': f'Enter their @{sso_domain()} address.'}), 400
-    if send_to and not EMAIL_PATTERN.match(send_to):
-        return jsonify({'error': 'The personal email isn\'t a valid address.'}), 400
-    if send_to == google_email:
-        send_to = ''
-    if SsoAccount.by_google_email(google_email):
-        return jsonify({'error': f'{google_email} already has a portal login.'}), 409
-    if User.by_email(google_email) or User.query.filter(db.func.lower(User._email) == google_email).first():
-        return jsonify({'error': f'There\'s already a Flyby account for {google_email}. Use Link on its row.'}), 409
-
-    user = User(name=name, uid=google_email, password=_secrets.token_urlsafe(32), role="User",
-                email=google_email).create()
-    if user is None:
-        return jsonify({'error': "Couldn't create the account. Try again."}), 500
-    _provision_account(user)
-    try:
-        account = invite_account(user, google_email, admin_uuid=current_user.uuid)
-    except PortalError as error:
-        return jsonify({'error': str(error)}), 400
-    joined = join_staff_team(user)
-    AuditLog.record(current_user.uuid, "sso_portal_teammate_added", True, target_id=user.uuid,
-                    google_email=google_email, team=joined._name if joined else None)
-    if send_to:
-        result = _send_portal_setup(user, account, send_to=send_to)
-    else:
-        from api.sso_portal import SETUP_HOURS, setup_link
-        result = {'googleEmail': google_email, 'sentTo': None, 'hours': SETUP_HOURS, 'emailed': False,
-                  'message': 'Teammate added', 'problem': 'No personal email was given.',
-                  'setupLink': setup_link(account)}
-    result['team'] = joined._name if joined else None
-    return jsonify(result), 201
+    return jsonify({'error': LINK_ON_EMPLOYEES}), 410
 
 
 @app.route('/users/sso/<int:user_id>/invite', methods=['POST'])

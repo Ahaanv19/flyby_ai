@@ -11,6 +11,7 @@ signed SAML response that signs them in.
     POST     /sso/saml/login     check portal credentials, answer Google
     GET/POST /sso/password       change the portal password ("Change password URL")
     GET/POST /sso/setup          choose a portal ID and password (the emailed link)
+    GET/POST /sso/claim          an employee claims a portal login with their Flyby ID
     GET      /sso/logout         signed-out page ("Sign-out page URL")
     GET      /sso/metadata       IdP metadata (entity ID, sign-in URL, certificate)
     GET      /sso/certificate.pem  the certificate to upload to Google Admin
@@ -43,6 +44,14 @@ ends it everywhere. Google asking for a fresh sign-in (ForceAuthn), a locked
 account, or signing out of Google (``/sso/logout``) always brings back the form.
 Portal IDs and passwords themselves work exactly as before.
 
+Employee portal logins: the console's Employees page emails each employee a
+link (7 days) to claim a portal login with their Flyby ID, before they have
+any Google or Flyby website account. Signing in with it (``/sso/console``)
+opens only their company profile (``/me``), never the console. When an admin
+links their @flybyai.net Google account on the Employees page, the same
+portal ID and password sign them in to Google too. Admins' portal logins
+work exactly as before.
+
 The staff team: anyone who signs in through the portal (or with an
 @flybyai.net Google account) joins the domain's company portal on Flyby as a
 member, unless they're already in a company. See ``join_staff_team``.
@@ -53,17 +62,19 @@ import hashlib
 import os
 import re
 import secrets
+import time
 import zlib
 from datetime import datetime, timedelta, timezone
 from html import escape
 from urllib.parse import quote, urlparse
 
-from flask import Blueprint, Response, current_app, request
+from flask import Blueprint, Response, current_app, request, session
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from __init__ import db
 from model.base import utcnow
+from model.intern import Intern
 from model.security import AuditLog
 from model.sso import SsoAccount
 from utils.security import limiter
@@ -82,6 +93,8 @@ MAX_FAILURES = 5
 LOCK_MINUTES = 15
 MIN_PASSWORD = 12
 SETUP_HOURS = 72                   # how long an emailed setup link works
+CLAIM_DAYS = 7                     # how long an employee's emailed claim link works
+EMPLOYEE_SESSION_KEY = "flyby_employee"
 REMEMBER_HOURS = 12                # how long a browser stays signed in to the portal
 REMEMBER_COOKIE = "flyby_portal"
 _CHOSEN_ID = re.compile(r"^[A-Z0-9][A-Z0-9._\-]{3,31}$")
@@ -352,19 +365,21 @@ def _setup_account(token):
     return account
 
 
-def _chosen_portal_id(value, account):
+def _chosen_portal_id(value, account=None):
+    """The portal ID someone chose, upper-cased, or raise PortalError. ``account`` is the
+    login it's for (None for a login not made yet)."""
     portal_id = (value or "").strip().upper()
     if not _CHOSEN_ID.fullmatch(portal_id):
         raise PortalError("Choose a portal ID of 4 to 32 letters and numbers. Dots, dashes and underscores "
                           "are fine after the first character.")
     other = SsoAccount.by_portal_id(portal_id)
-    if other is not None and other.id != account.id:
+    if other is not None and (account is None or other.id != account.id):
         raise PortalError("That portal ID is taken. Choose another.")
     return portal_id
 
 
-def complete_setup(account, portal_id, password, confirm):
-    """Save the portal ID and password the person chose. Returns the portal ID as saved."""
+def _chosen_login(portal_id, password, confirm, account=None):
+    """Check a chosen portal ID and password. Returns the portal ID as it will be saved."""
     portal_id = _chosen_portal_id(portal_id, account)
     if len(password or "") < MIN_PASSWORD:
         raise PortalError(f"Choose a password of at least {MIN_PASSWORD} characters.")
@@ -374,6 +389,12 @@ def complete_setup(account, portal_id, password, confirm):
         raise PortalError("The passwords don't match.")
     if password.strip().upper() == portal_id:
         raise PortalError("Choose a password that isn't your portal ID.")
+    return portal_id
+
+
+def complete_setup(account, portal_id, password, confirm):
+    """Save the portal ID and password the person chose. Returns the portal ID as saved."""
+    portal_id = _chosen_login(portal_id, password, confirm, account)
     account._portal_id = portal_id
     account._password_hash = generate_password_hash(password)
     account._password_set_at = utcnow()
@@ -390,10 +411,145 @@ def unlink_account(account):
 
 
 def linked_user(google_email):
-    """The Flyby user an admin linked this @flybyai.net Google account to, if any."""
+    """The Flyby user an admin linked this @flybyai.net Google account to, if any.
+    An employee's login has no website account, so this is None for theirs."""
     from model.user import User
     account = SsoAccount.by_google_email(google_email)
     return User.by_uuid(account._user_id) if account else None
+
+
+# ---------------------------------------------------------------------------
+# Employee portal logins (claimed with a Flyby ID; see the Employees page)
+# ---------------------------------------------------------------------------
+# The Employees page emails an employee a link carrying their row and a nonce
+# saved on it. Each new email changes the nonce and claiming clears it, so only
+# the latest link works, once. The page also asks for their Flyby ID (in the
+# same email), the way a campus account is claimed with a UCPath ID.
+
+def _claim_serializer():
+    return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt="flyby-portal-claim")
+
+
+def new_claim_link(employee):
+    """A fresh claim link for this employee; earlier ones stop working. The caller commits."""
+    employee._portal_invite_nonce = secrets.token_urlsafe(24)
+    token = _claim_serializer().dumps({"e": employee.id, "n": employee._portal_invite_nonce})
+    return f"{_base_url()}/sso/claim?t={quote(token, safe='')}"
+
+
+class AlreadyClaimed(PortalError):
+    pass
+
+
+def _claim_employee(token):
+    """The employee this claim link is for, or raise PortalError with what to tell them."""
+    try:
+        data = _claim_serializer().loads(token or "", max_age=CLAIM_DAYS * 86400)
+    except BadSignature:  # includes expired
+        raise PortalError("This link has expired or isn't complete. Ask your Flyby admin to send a new one.")
+    employee = db.session.get(Intern, data.get("e")) if isinstance(data, dict) else None
+    if employee is None:
+        raise PortalError("This link is for an employee record that no longer exists. Ask your Flyby admin.")
+    account = employee.portal_account()
+    if account is not None and not account._setup_pending:
+        raise AlreadyClaimed("Your portal login is already set up, so this link no longer works.")
+    nonce = employee._portal_invite_nonce or ""
+    if not nonce or not secrets.compare_digest(str(data.get("n") or ""), nonce):
+        raise PortalError("A newer email from Flyby replaced this link. Use the link in the latest email.")
+    return employee
+
+
+def claim_portal_login(employee, flyby_id, portal_id, password, confirm):
+    """
+    Make the employee's portal login from what they chose. Returns the login.
+
+    Someone whose portal login an admin made earlier but who never set it up
+    (it's still waiting, with a placeholder ID and no usable password) finishes
+    that same login instead: it keeps its website account and Google link, so
+    an admin's login still opens the console afterwards.
+    """
+    from sqlalchemy.exc import IntegrityError
+    typed = "".join(ch for ch in (flyby_id or "") if ch.isdigit())
+    if not employee._flyby_id or not secrets.compare_digest(typed, employee._flyby_id):
+        raise PortalError("That Flyby ID doesn't match this link. It's the 8-digit number in your email.")
+    waiting = employee.portal_account()
+    if waiting is not None and not waiting._setup_pending:
+        raise AlreadyClaimed("Your portal login is already set up, so this link no longer works.")
+    portal_id = _chosen_login(portal_id, password, confirm, waiting)
+    now = utcnow()
+    if waiting is not None:
+        account = waiting
+        account._portal_id = portal_id
+        account._password_hash = generate_password_hash(password)
+        account._password_set_at = now
+        account._failed_attempts = 0
+        account._locked_until = None
+        account._setup_pending = False
+    else:
+        account = SsoAccount(_user_id=None, _google_email=None, _portal_id=portal_id,
+                             _password_hash=generate_password_hash(password), _password_set_at=now,
+                             _created_at=now, _setup_pending=False)
+        db.session.add(account)
+    try:
+        db.session.flush()
+        employee._portal_account_id = account.id
+        employee._portal_claimed_at = now
+        employee._portal_invite_nonce = None
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        raise PortalError("That portal ID is taken. Choose another.")
+    return account
+
+
+def link_google_account(account, google_email):
+    """Link an @flybyai.net Google account to an employee's portal login. Returns the address."""
+    email = valid_google_email(google_email)
+    if not email:
+        raise PortalError(f"Enter their @{domain()} Google account address.")
+    if account._google_email:
+        raise PortalError(f"This portal login is already linked to {account._google_email}.")
+    taken = SsoAccount.by_google_email(email)
+    if taken is not None and taken.id != account.id:
+        raise PortalError(f"{email} is already linked to another portal login.")
+    account._google_email = email
+    db.session.commit()
+    return email
+
+
+def unlink_google_account(account):
+    account._google_email = None
+    db.session.commit()
+
+
+def start_employee_session(account):
+    """Sign this browser in to the employee's company profile (/me) for REMEMBER_HOURS."""
+    session[EMPLOYEE_SESSION_KEY] = {"a": account.id, "h": _fingerprint(account), "t": int(time.time())}
+
+
+def end_employee_session():
+    session.pop(EMPLOYEE_SESSION_KEY, None)
+
+
+def employee_session():
+    """
+    (portal login, employee) for the employee signed in on this browser, or
+    (None, None). Ends after REMEMBER_HOURS, or early if the password changed,
+    the account is locked, or the login is no longer theirs.
+    """
+    data = session.get(EMPLOYEE_SESSION_KEY)
+    if not isinstance(data, dict):
+        return None, None
+    account = db.session.get(SsoAccount, data.get("a")) if data.get("a") else None
+    fresh = time.time() - int(data.get("t") or 0) < REMEMBER_HOURS * 3600
+    valid = (account is not None and fresh and not account._setup_pending
+             and secrets.compare_digest(str(data.get("h") or ""), _fingerprint(account))
+             and not (account._locked_until and account._locked_until > utcnow()))
+    employee = Intern.for_portal_account(account.id) if valid else None
+    if employee is None:
+        end_employee_session()
+        return None, None
+    return account, employee
 
 
 def _check_credentials(portal_id, password):
@@ -842,14 +998,15 @@ def saml_sign_in():
     account = None if saml_request["force"] else remembered_account()
     if account and saml_request["subject"] and saml_request["subject"] != (account._google_email or "").lower():
         account = None  # Google is asking about a different person
-    if account:
+    if account and account._google_email:
         from model.user import User
         user = User.by_uuid(account._user_id)
-        if user is not None:
+        # An employee's login has no website account; it's theirs through the Employees page.
+        if user is not None or Intern.for_portal_account(account.id) is not None:
             _signed_in(account, user, remembered=True)
             saml_response = build_response(context, account._google_email)
-            AuditLog.record(user.uuid, "sso_portal_sign_in", True, ip_address=_client_ip(),
-                            google_email=account._google_email, remembered=True)
+            AuditLog.record(user.uuid if user else None, "sso_portal_sign_in", True, ip_address=_client_ip(),
+                            google_email=account._google_email, remembered=True, portal_id=account._portal_id)
             return _post_to_google(context["acs"], saml_response, relay_state, as_email=account._google_email)
     return _login_page(token)
 
@@ -893,12 +1050,15 @@ def saml_login():
 
     from model.user import User
     user = User.by_uuid(account._user_id)
-    if user is None:
+    if user is None and Intern.for_portal_account(account.id) is None:
         return _login_page(token, "This portal login isn't linked to a Flyby account anymore. Ask your admin.", 403)
+    if not account._google_email:
+        return _login_page(token, "Your Flyby Google account isn't linked to this portal login yet. Your Flyby "
+                                  "admin will email you when it's ready.", 403, portal_id=portal_id.strip())
     _signed_in(account, user)
     saml_response = build_response(context, account._google_email)
-    AuditLog.record(user.uuid, "sso_portal_sign_in", True, ip_address=_client_ip(),
-                    google_email=account._google_email)
+    AuditLog.record(user.uuid if user else None, "sso_portal_sign_in", True, ip_address=_client_ip(),
+                    google_email=account._google_email, portal_id=account._portal_id)
     return remember(_post_to_google(context["acs"], saml_response, context.get("rs") or ""), account)
 
 
@@ -911,8 +1071,28 @@ def saml_login():
 # Google/Microsoft no longer open the console (see main.login and
 # api/oauth_login.authorize). A first admin login, or one after a lockout, is
 # made on the server with `python sso_admin.py link ...`.
+#
+# The same page signs employees in to their company profile (/me): a portal
+# login on the Employees page that isn't a Flyby admin's goes there, and never
+# to the console.
 
-_CONSOLE_INTRO = "Sign in to the Flyby console with your portal ID and password. Only Flyby admins can open it."
+_CONSOLE_INTRO = ("Sign in with your portal ID and password. Employees go to their company profile; "
+                  "Flyby admins go to the console.")
+EMPLOYEE_HOME = "/me"
+
+
+def _employee_home(account, user, *, remembered=False):
+    """Sign an employee in to their company profile. Returns the redirect, or None if this
+    login isn't on the Employees page."""
+    from flask import redirect
+    employee = Intern.for_portal_account(account.id)
+    if employee is None:
+        return None
+    _signed_in(account, user, remembered=remembered)
+    start_employee_session(account)
+    AuditLog.record(user.uuid if user else None, "employee_portal_sign_in", True, ip_address=_client_ip(),
+                    target_type="intern", target_id=employee.id, remembered=remembered)
+    return redirect(EMPLOYEE_HOME)
 
 
 def _console_serializer():
@@ -955,6 +1135,9 @@ def console_sign_in():
             AuditLog.record(user.uuid, "console_login", True, ip_address=_client_ip(), method="sso_portal",
                             remembered=True)
             return redirect(next_page or url_for("index"))
+        home = _employee_home(account, user, remembered=True)
+        if home is not None:
+            return home
     return _console_page(next_page=next_page)
 
 
@@ -983,6 +1166,10 @@ def console_login():
 
     from model.user import User
     user = User.by_uuid(account._user_id)
+    if user is None or not user.is_admin():
+        home = _employee_home(account, user)
+        if home is not None:
+            return remember(home, account)
     if user is None:
         return _console_page("This portal login isn't linked to a Flyby account anymore. Ask your admin.", 403,
                              next_page=next_page)
@@ -1027,8 +1214,8 @@ def change_password():
     notice = ('<div class="ok" role="status">Password changed. Use it the next time you sign in.</div>'
               if done else (f'<div class="err" role="alert">{escape(message)}</div>' if message else ""))
     body = ("<h2>Manage my portal password</h2>"
-            "<p>This is your portal password, for signing in to Google and the Flyby console. "
-            "It's not your Flyby website password.</p>"
+            "<p>This is your portal password, for signing in to Google, your company profile and the Flyby "
+            "console. It's not your Flyby website password.</p>"
             f'{notice}<form method="post" action="/sso/password">'
             f'<input type="hidden" name="back" value="{escape(back, quote=True)}">'
             + _field("portal_id", "Portal ID:*", "Portal ID is a required field.", autocomplete="username",
@@ -1111,6 +1298,107 @@ def setup_login():
             "Flyby page: enter this portal ID and the password you just chose.</p>"
             f'<div class="links"><a href="https://accounts.google.com/">Go to Google sign-in</a>{console_link}</div>')
     return _page("Portal login ready", body)
+
+
+def _claim_form(token, employee, error=None, missing=(), flyby_id="", portal_id="", status=200):
+    error_html = f'<div class="err" role="alert">{escape(error)}</div>' if error else ""
+    waiting = employee.portal_account()
+    if waiting is not None and waiting._google_email:
+        opens = (f"They open the console and your company profile, and sign you in to "
+                 f"{escape(waiting._google_email)}." if waiting._user_id else
+                 f"They open your company profile and sign you in to {escape(waiting._google_email)}.")
+    else:
+        opens = ("They open your company profile now, and your "
+                 f"@{escape(domain())} Google account once Flyby sets it up.")
+    body = ("<h2>Claim your portal login</h2>"
+            f"<p>For <strong>{escape(employee._name)}</strong>. Enter the Flyby ID from your email, then choose "
+            f"the portal ID and password you'll sign in with. {opens}</p>"
+            f'{error_html}<form method="post" action="/sso/claim" novalidate>'
+            f'<input type="hidden" name="t" value="{escape(token, quote=True)}">'
+            + _field("flyby_id", "Flyby ID:*", "Enter your Flyby ID.", autocomplete="off", value=flyby_id,
+                     invalid="flyby_id" in missing,
+                     extra='inputmode="numeric" spellcheck="false" autofocus maxlength="12"')
+            + '<p class="hint">The 8-digit number in your email from Flyby.</p>'
+            + _field("portal_id", "Choose a portal ID:*", "Choose a portal ID.", autocomplete="username",
+                     value=portal_id, invalid="portal_id" in missing,
+                     extra='autocapitalize="characters" spellcheck="false" minlength="4" maxlength="32"')
+            + '<p class="hint">4 to 32 letters and numbers; dots, dashes and underscores are fine. '
+              'Capitals don\'t matter.</p>'
+            + _field("new_password", f"Password ({MIN_PASSWORD}+ characters):*",
+                     f"Use at least {MIN_PASSWORD} characters.", kind="password", autocomplete="new-password",
+                     invalid="new_password" in missing, extra=f'minlength="{MIN_PASSWORD}"')
+            + _field("confirm_password", "Password again:*", "Type the password again.", kind="password",
+                     autocomplete="new-password", invalid="confirm_password" in missing,
+                     extra=f'minlength="{MIN_PASSWORD}"')
+            + '<div class="actions"><button type="submit">Claim</button></div></form>')
+    return _page("Claim your portal login", body, status=status)
+
+
+@sso_portal.route("/claim", methods=["GET", "POST"])
+@limiter.limit("10 per minute; 60 per hour", methods=["POST"])
+def claim_login():
+    """The link the Employees page emails: claim a portal login with your Flyby ID, once."""
+    if not _https_ok():
+        return _error_page("This page only works over a secure (https) connection.")
+    token = request.values.get("t", "")
+    try:
+        employee = _claim_employee(token)
+    except AlreadyClaimed as error:
+        body = (f"<h2>You're already set up</h2><div class=\"ok\" role=\"status\">{escape(str(error))}</div>"
+                "<p>Sign in with your portal ID and password to open your company profile.</p>"
+                '<div class="links"><a href="/sso/console">Sign in</a>'
+                '<a href="/sso/password">Manage my portal password</a></div>')
+        return _page("Already set up", body)
+    except PortalError as error:
+        body = (f"<h2>This link doesn't work anymore</h2><div class=\"err\" role=\"alert\">{escape(str(error))}</div>"
+                "<p>Flyby links for claiming a portal login work for 7 days, and only the newest one works.</p>")
+        return _page("Claim link", body, status=400)
+    if request.method == "GET":
+        return _claim_form(token, employee)
+
+    flyby_id, portal_id = request.form.get("flyby_id", ""), request.form.get("portal_id", "")
+    password, confirm = request.form.get("new_password", ""), request.form.get("confirm_password", "")
+    missing = [name for name, value in (("flyby_id", flyby_id), ("portal_id", portal_id),
+                                        ("new_password", password), ("confirm_password", confirm))
+               if not value.strip()]
+    if missing:
+        return _claim_form(token, employee, missing=missing, flyby_id=flyby_id.strip(),
+                           portal_id=portal_id.strip(), status=400)
+    try:
+        account = claim_portal_login(employee, flyby_id, portal_id, password, confirm)
+    except PortalError as error:
+        AuditLog.record(None, "employee_portal_claimed", False, ip_address=_client_ip(), target_type="intern",
+                        target_id=employee.id, reason=str(error)[:120])
+        return _claim_form(token, employee, str(error), flyby_id=flyby_id.strip(), portal_id=portal_id.strip(),
+                           status=400)
+    AuditLog.record(None, "employee_portal_claimed", True, ip_address=_client_ip(), target_type="intern",
+                    target_id=employee.id, portal_id=account._portal_id)
+    from model.user import User
+    user = User.by_uuid(account._user_id) if account._user_id else None
+    sign_in = f"{_base_url()}/sso/console"
+    if user is not None:
+        # An admin's login made earlier and finished here: it opens the console, as it always would have.
+        _signed_in(account, user)
+        google = (f"<p>Your Flyby Google account, <strong>{escape(account._google_email)}</strong>, is linked to it: "
+                  "sign in to Google with this same portal ID and password.</p>") if account._google_email else ""
+        body = ("<h2>You're all set</h2>"
+                '<div class="ok" role="status">Your portal login is ready.</div>'
+                f'<p>Your portal ID is <strong class="mono">{escape(account._portal_id)}</strong>. Sign in any time '
+                f'at <a href="/sso/console">{escape(sign_in)}</a> with it and your password to open the console '
+                "and your company profile.</p>" + google
+                + '<div class="actions"><a class="help" href="/sso/console">Open the console</a></div>')
+        return remember(_page("Portal login ready", body), account)
+    _signed_in(account, None)
+    start_employee_session(account)
+    body = ("<h2>You're all set</h2>"
+            '<div class="ok" role="status">Your portal login is ready.</div>'
+            f'<p>Your portal ID is <strong class="mono">{escape(account._portal_id)}</strong>. Sign in any time '
+            f'at <a href="/sso/console">{escape(sign_in)}</a> with it and your password to open your company '
+            "profile: your information, your documents and your timesheet.</p>"
+            f"<p>When your @{escape(domain())} Google account is ready, Flyby will email {escape(employee._email)}. "
+            "You'll sign in to it with this same portal ID and password.</p>"
+            f'<div class="actions"><a class="help" href="{EMPLOYEE_HOME}">Open my company profile</a></div>')
+    return remember(_page("Portal login ready", body), account)
 
 
 @sso_portal.route("/logout", methods=["GET"])

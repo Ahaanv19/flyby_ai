@@ -67,7 +67,9 @@ def main(argv):
             for row in rows:
                 user = User.by_uuid(row._user_id)
                 info = row.read()
-                print(f"{row._portal_id:<14}  {row._google_email:<32} {user.email if user else '?':<32} "
+                # An employee's own login has no website account and may have no Google account yet.
+                owner = user.email if user else ("employee" if not row._user_id else "?")
+                print(f"{row._portal_id:<14}  {row._google_email or '(no Google account)':<32} {owner:<32} "
                       f"{'admin' if user and user.is_admin() else 'user ':<5}  "
                       + (f"setup emailed {(info['setupSentAt'] or '')[:10]}, not done yet" if info['pending'] else
                          f"last used {info['lastLoginAt'][:10] if info['lastLoginAt'] else 'never'}")
