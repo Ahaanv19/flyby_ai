@@ -1,179 +1,245 @@
 {% extends "portal/base.html" %}
+{#
+  The timecard, laid out like a CalTime timecard in Flyby's colours: a toolbar
+  with the time period and actions, a punch grid with one row per shift
+  (type In and Out straight into the cells: "9a", "5:30p", "17:30"), shift,
+  daily and period totals, and Totals / Note / All weeks tabs underneath.
+#}
 {% block title %}Timecard · Week {{ card.week }}{% endblock %}
+{% set labels = {'draft': 'Draft', 'pending': 'Waiting for approval', 'approved': 'Approved', 'declined': 'Not approved', 'new': 'Not started'} %}
 {% block style %}
-    .tc-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 16px; }
-    .picker { display: flex; align-items: center; gap: 6px; }
-    .picker select { font: inherit; font-size: .9rem; font-weight: 600; padding: .55rem .8rem; border: 1px solid var(--edge); border-radius: 10px;
-                     background: var(--card); color: var(--ink); max-width: min(78vw, 360px); }
-    .picker .btn { padding: .55rem .75rem; }
-    .state { display: flex; gap: 12px; align-items: flex-start; padding: 14px 18px; border-radius: 14px; margin-bottom: 16px;
-             border: 1px solid var(--line); background: var(--card); font-size: .9rem; line-height: 1.5; }
-    .state strong { display: block; font-size: .95rem; }
-    .state.pending { background: #FFFBEB; border-color: #FDE68A; }
-    .state.approved { background: #F0FDF4; border-color: #BBF7D0; }
-    .state.declined { background: #FEF2F2; border-color: #FECACA; }
-    .state .reason { margin-top: 6px; padding: 8px 12px; border-radius: 10px; background: rgba(255, 255, 255, .7); color: var(--ink-2); white-space: pre-wrap; }
+    .tc-title { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin-bottom: 14px; }
+    .tc-title h1 { margin: 0; }
+    .tc-title p { margin: 0; color: var(--muted); font-size: .9rem; }
 
-    .sheet-top { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; padding: 16px 20px;
-                 border-bottom: 1px solid var(--line); }
-    .sheet-top .wk { font-size: 1.1rem; font-weight: 800; }
-    .sheet-top .wk span { display: block; margin-top: 2px; font-size: .84rem; font-weight: 600; color: var(--muted); }
-    .week-total { text-align: right; }
-    .week-total small { display: block; font-size: .68rem; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }
-    .week-total strong { font-size: 1.9rem; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
-    .week-total strong em { font-style: normal; font-size: .95rem; font-weight: 700; color: var(--muted); margin-left: 3px; }
+    .tc { background: var(--card); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
+    /* Toolbar */
+    .tc-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; background: var(--navy); color: #fff; }
+    .tc-bar .lbl { font-size: .84rem; font-weight: 600; color: #C9D4E8; }
+    .tc-bar select { font: inherit; font-size: .88rem; font-weight: 600; padding: .4rem .6rem; border-radius: 3px; border: 1px solid #3A4B70;
+                     background: #fff; color: var(--ink); max-width: min(70vw, 380px); }
+    .tc-bar .grow { flex: 1; }
+    .tbtn { display: inline-flex; align-items: center; justify-content: center; min-width: 34px; padding: .4rem .8rem; border-radius: 3px;
+            font: inherit; font-size: .84rem; font-weight: 700; color: #fff; background: transparent; border: 1px solid #4A5D86;
+            text-decoration: none; cursor: pointer; white-space: nowrap; }
+    .tbtn:hover { background: rgba(255, 255, 255, .08); }
+    .tbtn.primary { background: var(--cta); border-color: var(--cta); }
+    .tbtn.primary:hover { background: var(--cta-hover); }
+    .tbtn[aria-disabled="true"], .tbtn:disabled { opacity: .4; pointer-events: none; }
+    .tbtn:focus-visible { outline: 3px solid rgba(159, 184, 230, .6); outline-offset: 2px; }
 
+    /* Summary strip */
+    .tc-sum { display: flex; align-items: center; gap: 12px 28px; flex-wrap: wrap; padding: 12px 18px; border-bottom: 1px solid var(--line); }
+    .tc-sum .wk { font-weight: 800; font-size: 1.02rem; }
+    .tc-sum .wk span { font-weight: 600; color: var(--muted); font-size: .88rem; margin-left: .4rem; }
+    .tc-sum .fig { display: grid; gap: 1px; }
+    .tc-sum .fig small { font-size: .78rem; font-weight: 500; color: var(--muted); }
+    .tc-sum .fig strong { font-size: 1.2rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .tc-sum .grow { flex: 1; }
+
+    /* Message line */
+    .tc-msg { padding: 10px 18px; font-size: .86rem; line-height: 1.5; border-bottom: 1px solid var(--line); background: var(--tint); color: var(--ink-2); }
+    .tc-msg strong { color: var(--ink); }
+    .tc-msg.need-photo { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap;
+                         background: var(--wait-bg); color: #5C3B06; }
+    .tc-msg.pending { background: #FFFBEB; }
+    .tc-msg.approved { background: #F0FDF4; }
+    .tc-msg.declined { background: #FEF2F2; }
+    .tc-msg .reason { display: block; margin-top: 4px; font-style: italic; white-space: pre-wrap; }
+
+    /* Punch grid */
     .grid-wrap { overflow-x: auto; }
-    table.sheet { width: 100%; border-collapse: collapse; min-width: 640px; }
-    table.sheet th { padding: 10px 14px; font-size: .68rem; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: var(--muted);
-                     text-align: left; background: var(--tint); border-bottom: 1px solid var(--line); }
-    table.sheet th.num, table.sheet td.num { text-align: right; width: 6.5rem; }
-    table.sheet td { padding: 12px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
-    table.sheet tr:last-child td { border-bottom: 0; }
-    table.sheet tr.future td { background: repeating-linear-gradient(135deg, #FAFBFD, #FAFBFD 8px, #F4F6FA 8px, #F4F6FA 16px); }
-    table.sheet tr.today td:first-child { box-shadow: inset 4px 0 0 var(--cta); }
-    .day { font-weight: 800; font-size: .92rem; white-space: nowrap; }
-    .day small { display: block; margin-top: 2px; font-weight: 600; font-size: .74rem; color: var(--muted); }
-    .shifts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-    .shift { display: inline-flex; align-items: center; gap: 6px; padding: 5px 6px 5px 10px; border: 1px solid var(--edge); border-radius: 10px; background: var(--card); }
-    .shift.bad { border-color: var(--bad); background: #FFF5F5; }
-    .shift label { font-size: .64rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
-    .shift input[type="time"] { font: inherit; font-size: .88rem; font-variant-numeric: tabular-nums; padding: .28rem .35rem; border: 1px solid var(--line);
-                                border-radius: 7px; background: #fff; color: var(--ink); width: 7.6rem; }
-    .shift input[type="time"]:disabled { background: transparent; border-color: transparent; color: var(--ink); opacity: 1; }
-    .shift .len { min-width: 3.2rem; font-size: .78rem; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
-    .shift .x { width: 26px; height: 26px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 1.05rem; line-height: 1; cursor: pointer; }
-    .shift .x:hover { background: #FEE2E2; color: var(--bad); }
-    .add { padding: .38rem .7rem; font: inherit; font-size: .8rem; font-weight: 700; color: var(--link); background: transparent;
-           border: 1px dashed #A9BCDD; border-radius: 9px; cursor: pointer; }
-    .add:hover { background: #F1F5FD; }
-    .row-err { margin-top: 6px; font-size: .8rem; font-weight: 600; color: var(--bad); }
-    .muted-cell { font-size: .84rem; color: var(--muted); }
-    td.num { font-weight: 800; font-variant-numeric: tabular-nums; }
-    td.num.period { color: var(--muted); font-weight: 700; }
+    table.punch { width: 100%; min-width: 760px; border-collapse: separate; border-spacing: 0; font-variant-numeric: tabular-nums; }
+    table.punch th { padding: 8px 10px; font-size: .8rem; font-weight: 600; text-align: left;
+                     color: #DCE6F7; background: var(--navy-2); white-space: nowrap; }
+    table.punch th.num, table.punch td.num { text-align: right; }
+    table.punch td { padding: 5px 10px; border-bottom: 1px solid var(--line); height: 42px; vertical-align: middle; }
+    table.punch tr.band td { background: #F7F9FD; }
+    table.punch tr.today td { background: #EAF1FD; }
+    table.punch tr.today td:first-child { box-shadow: inset 4px 0 0 var(--cta); }
+    table.punch tr.future td { background: repeating-linear-gradient(135deg, #FAFBFD, #FAFBFD 8px, #F3F5F9 8px, #F3F5F9 16px); color: var(--muted); }
+    table.punch tr.day-end td { border-bottom-color: #CBD3DF; }
+    td.acts { width: 70px; white-space: nowrap; }
+    td.acts button { width: 26px; height: 26px; padding: 0; margin-right: 4px; border-radius: 3px; border: 1px solid var(--edge); background: #fff;
+                     color: var(--ink-2); font: inherit; font-size: 1rem; line-height: 1; cursor: pointer; }
+    td.acts button:hover { border-color: var(--cta); color: var(--cta); }
+    td.acts button.del:hover { border-color: var(--bad); color: var(--bad); }
+    td.date { width: 120px; white-space: nowrap; font-weight: 800; }
+    td.date small { margin-left: .35rem; font-weight: 600; color: var(--muted); }
+    td.date .now { display: inline-block; margin-left: .4rem; padding: .02rem .35rem; border-radius: 3px; font-size: .72rem; font-weight: 600;
+                   color: #fff; background: var(--cta); vertical-align: 1px; }
+    input.punch { width: 7.4rem; font: inherit; font-size: .9rem; font-variant-numeric: tabular-nums; text-align: center; padding: .38rem .4rem;
+                  border: 1px solid var(--edge); border-radius: 3px; background: #fff; color: var(--ink); }
+    input.punch::placeholder { color: #A7B1C2; }
+    input.punch:focus { outline: none; border-color: var(--cta); box-shadow: 0 0 0 3px rgba(79, 127, 208, .25); }
+    input.punch.bad { border-color: var(--bad); background: #FFF5F5; }
+    input.punch[readonly] { border-color: transparent; background: transparent; }
+    td.num { width: 84px; font-weight: 700; }
+    table.punch th.io, table.punch td.io { width: 9rem; }
+    table.punch .fill { width: auto; }
+    td.num.daily { font-weight: 800; }
+    td.num.period { color: var(--muted); }
+    .muted-cell { color: var(--muted); font-size: .84rem; }
+    .grid-err { padding: 10px 18px; font-size: .86rem; font-weight: 700; color: var(--bad); background: #FEF2F2; border-bottom: 1px solid #FECACA; }
+    .grid-err[hidden] { display: none; }
+    .grid-hint { padding: 9px 18px; font-size: .8rem; color: var(--muted); border-bottom: 1px solid var(--line); }
 
-    .note { padding: 16px 20px; border-top: 1px solid var(--line); }
-    .note label { display: block; font-size: .76rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-2); margin-bottom: 6px; }
-    .note textarea { width: 100%; min-height: 72px; font: inherit; font-size: .9rem; padding: .7rem .8rem; border: 1px solid var(--edge); border-radius: 10px; resize: vertical; }
-    .note textarea:disabled { background: var(--tint); }
-    .note .count { margin-top: 4px; font-size: .74rem; color: var(--muted); text-align: right; }
-    .actions { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; padding: 16px 20px;
-               border-top: 1px solid var(--line); background: var(--tint); }
-    .actions p { margin: 0; font-size: .84rem; color: var(--muted); max-width: 52ch; }
-    .actions .go { display: flex; gap: 8px; flex-wrap: wrap; }
-
-    table.weeks { width: 100%; border-collapse: collapse; }
-    table.weeks th, table.weeks td { padding: 10px 20px; text-align: left; font-size: .88rem; border-bottom: 1px solid var(--line); }
-    table.weeks th { font-size: .68rem; font-weight: 800; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); background: var(--tint); }
-    table.weeks tr:last-child td { border-bottom: 0; }
-    table.weeks td.num, table.weeks th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    /* Tabs under the grid */
+    .tabs { display: flex; gap: 2px; padding: 0 12px; background: var(--tint); border-bottom: 1px solid var(--line); overflow-x: auto; }
+    .tabs button { padding: .7rem .95rem; font: inherit; font-size: .84rem; font-weight: 700; color: var(--muted); background: none; border: 0;
+                   border-bottom: 3px solid transparent; cursor: pointer; white-space: nowrap; }
+    .tabs button[aria-selected="true"] { color: var(--navy); border-bottom-color: var(--cta); }
+    .panel { padding: 16px 18px; }
+    .panel[hidden] { display: none; }
+    table.totals, table.weeks { width: 100%; border-collapse: collapse; font-size: .88rem; font-variant-numeric: tabular-nums; }
+    table.totals { max-width: 520px; }
+    table.totals th, table.weeks th { white-space: nowrap; }
+    table.totals th, table.totals td, table.weeks th, table.weeks td { padding: 9px 10px; text-align: left; border-bottom: 1px solid var(--line); }
+    table.totals th, table.weeks th { font-size: .8rem; font-weight: 600; color: var(--muted); }
+    table.totals tr:last-child td, table.weeks tr:last-child td { border-bottom: 0; }
+    table.totals .num, table.weeks .num { text-align: right; }
+    table.totals td.num { font-weight: 800; }
     table.weeks tr.on td { background: #F3F7FE; }
     table.weeks a { font-weight: 700; text-decoration: none; }
     table.weeks a:hover { text-decoration: underline; }
-    @media (max-width: 680px) {
-      /* Phones: each day is a block, its shifts under the day and totals. */
-      table.sheet { min-width: 0; }
-      table.sheet thead { display: none; }
-      table.sheet tr { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: start; border-bottom: 1px solid var(--line); }
-      table.sheet tr:last-child { border-bottom: 0; }
-      table.sheet td { border-bottom: 0; padding: 10px 14px; }
-      table.sheet td:nth-child(2) { grid-column: 1 / -1; grid-row: 2; padding-top: 0; }
-      table.sheet th.num, table.sheet td.num { width: auto; }
-      td.num.daily::before, td.num.period::before { display: block; font-size: .6rem; font-weight: 800; letter-spacing: .1em; color: var(--muted); }
-      td.num.daily::before { content: "DAILY"; }
-      td.num.period::before { content: "PERIOD"; }
-      .day { display: flex; gap: .4rem; align-items: baseline; }
-      .day small { margin-top: 0; }
-      .shift { padding-left: 8px; }
-      .shift input[type="time"] { width: 6.4rem; font-size: .84rem; }
-      .shift .len { display: none; }
+    .note label { display: block; font-size: .84rem; font-weight: 700; margin-bottom: 6px; }
+    .note textarea { width: 100%; min-height: 84px; font: inherit; font-size: .9rem; padding: .7rem .8rem; border: 1px solid var(--edge); border-radius: 4px; resize: vertical; }
+    .note textarea:disabled { background: var(--tint); }
+    .note .count { margin-top: 4px; font-size: .74rem; color: var(--muted); text-align: right; }
+    .sr { position: absolute; left: -9999px; }
+    @media (max-width: 640px) {
+      /* Phones: the grid fits the screen; Shift and Period columns hide (the week total is in the summary). */
+      table.punch { min-width: 0; }
+      table.punch th, table.punch td { padding-left: 4px; padding-right: 4px; }
+      table.punch .shift, table.punch .period, table.punch .fill { display: none; }
+      td.acts { width: 58px; }
+      td.acts button { width: 24px; height: 24px; margin-right: 2px; font-size: .9rem; }
+      td.date { width: 52px; line-height: 1.15; }
+      td.date small { display: block; margin-left: 0; }
+      td.date .now { display: none; }
+      table.punch th.io, table.punch td.io { width: auto; }
+      input.punch { width: 100%; min-width: 4.6rem; font-size: .82rem; padding: .34rem .15rem; }
+      td.num { width: 46px; }
     }
-    @media (max-width: 560px) { .sheet-top, .note, .actions { padding-left: 14px; padding-right: 14px; } table.weeks th, table.weeks td { padding: 10px 12px; } }
+    @media (max-width: 560px) { .tc-bar, .tc-sum, .tc-msg, .panel { padding-left: 12px; padding-right: 12px; } }
 {% endblock %}
+
 {% block main %}
-  <div class="tc-head">
-    <div>
-      <h1>Timecard</h1>
-      <p class="lede" style="margin-bottom:0">Clock in and out for each day you work. Save as you go, then submit the week for approval.</p>
-    </div>
-    <form class="picker" method="get" action="/me/timecard" aria-label="Choose a week">
-      <a class="btn quiet" href="/me/timecard?week={{ card.week - 1 }}" {% if card.week <= 1 %}aria-disabled="true" tabindex="-1" style="pointer-events:none;opacity:.45"{% endif %} aria-label="Previous week">‹</a>
-      <label for="week-pick" class="sr" style="position:absolute;left:-9999px">Week</label>
-      <select id="week-pick" name="week">
-        {% for w in weeks %}
-        <option value="{{ w.week }}" {% if w.week == card.week %}selected{% endif %}>Week {{ w.week }}{% if w.range %} · {{ w.range }}{% endif %}{% if w.week == current_week %} · this week{% endif %}{% if w.status %} · {{ 'Correction not approved' if w.status == 'declined' and w.certified else {'draft': 'Draft', 'pending': 'Waiting', 'approved': 'Approved', 'declined': 'Not approved'}[w.status] }}{% endif %}</option>
-        {% endfor %}
-      </select>
-      <a class="btn quiet" href="/me/timecard?week={{ card.week + 1 }}" {% if card.week >= max_week %}aria-disabled="true" tabindex="-1" style="pointer-events:none;opacity:.45"{% endif %} aria-label="Next week">›</a>
-      <noscript><button class="btn quiet" type="submit">Go</button></noscript>
-    </form>
+  <div class="tc-title">
+    <h1>Timecard</h1>
+    <p>Type your In and Out times for each shift, like 9a or 5:30p. Save as you go; submit when the week is done.</p>
   </div>
 
-  {% if card.startsOn %}
-  <div class="state"><div><strong>Week {{ card.week }} hasn't started yet</strong>It starts {{ card.startsOn }}. You can log hours once the day you work has come.</div></div>
-  {% elif card.status == 'pending' %}
-  <div class="state pending"><div><strong>Submitted {{ card.submittedOn }} · waiting for approval</strong>You'll get an email once it's reviewed. Need to change something? Withdraw it, fix it, and submit again.{% if card.certified %} Week {{ card.week }} was already approved at {{ card.certified }} hours; this is a correction.{% endif %}</div></div>
-  {% elif card.status == 'draft' %}
-  <div class="state"><div><strong>Draft · saved {{ card.savedOn }}</strong>Not submitted yet. Submit it when the week is done.{% if card.lastStatus == 'declined' %} Your last submission wasn't approved{% if card.declineReason %}: “{{ card.declineReason }}”{% endif %}.{% elif card.certified %} Week {{ card.week }} was approved at {{ card.certified }} hours; submitting sends a correction.{% endif %}</div></div>
-  {% elif card.status == 'approved' %}
-  <div class="state approved"><div><strong>Approved {{ card.reviewedOn or card.certifiedOn }} · {{ card.certified or card.hours }} hours certified</strong>Spotted a mistake? Change a shift and submit it again to send a correction for approval.</div></div>
-  {% elif card.status == 'declined' %}
-  <div class="state declined"><div><strong>Not approved{% if card.reviewedOn %} · {{ card.reviewedOn }}{% endif %}</strong>Fix the shifts below and submit again.{% if card.certified %} Week {{ card.week }} stays approved at {{ card.certified }} hours until a correction is approved.{% endif %}{% if card.declineReason %}<div class="reason">{{ card.declineReason }}</div>{% endif %}</div></div>
-  {% elif not start_date %}
-  <div class="state"><div><strong>Your start date isn't set yet</strong>Your timecard weeks count from your start date, which your admin sets. You can still log shifts; they'll show by day number until then.</div></div>
-  {% endif %}
+  <section class="tc" aria-label="Timecard for week {{ card.week }}">
+    <form class="tc-bar" method="get" action="/me/timecard" aria-label="Time period and actions">
+      <span class="lbl" id="period-lbl">Time period</span>
+      <a class="tbtn" href="/me/timecard?week={{ card.week - 1 }}" {% if card.week <= 1 %}aria-disabled="true" tabindex="-1"{% endif %} aria-label="Previous week">‹</a>
+      <select id="week-pick" name="week" aria-labelledby="period-lbl">
+        {% for w in weeks | reverse %}
+        <option value="{{ w.week }}" {% if w.week == card.week %}selected{% endif %}>Week {{ w.week }}{% if w.range %} · {{ w.range }}{% endif %}{% if w.week == current_week %} · this week{% endif %}{% if w.status %} · {{ 'Correction not approved' if w.status == 'declined' and w.certified else labels[w.status] }}{% endif %}</option>
+        {% endfor %}
+      </select>
+      <a class="tbtn" href="/me/timecard?week={{ card.week + 1 }}" {% if card.week >= last_week %}aria-disabled="true" tabindex="-1"{% endif %} aria-label="Next week">›</a>
+      {% if current_week and card.week != current_week %}<a class="tbtn" href="/me/timecard?week={{ current_week }}">This week</a>{% endif %}
+      <noscript><button class="tbtn" type="submit">Go</button></noscript>
+      <span class="grow"></span>
+      {% if card.status == 'pending' %}
+      <button class="tbtn" type="button" id="withdraw">Withdraw</button>
+      {% elif not card.startsOn and not card.needsPhoto %}
+      <button class="tbtn" type="button" id="save">Save</button>
+      <button class="tbtn primary" type="button" id="submit">{{ 'Submit correction' if card.certified else 'Submit for approval' }}</button>
+      {% endif %}
+    </form>
 
-  <section class="card" aria-labelledby="sheet-h">
-    <div class="sheet-top">
-      <div class="wk" id="sheet-h">Week {{ card.week }}{% if card.range %}<span>{{ card.range }}, {{ card.year }}</span>{% endif %}</div>
-      <div class="week-total" aria-live="polite"><small>Week total</small><strong><span id="week-total">{{ card.hours }}</span><em>h</em></strong></div>
+    <div class="tc-sum">
+      <div class="wk">Week {{ card.week }}{% if card.range %}<span>{{ card.range }}, {{ card.year }}</span>{% endif %}</div>
+      <span class="pill {{ card.status if card.status != 'new' else 'none' }}">{{ labels[card.status] }}</span>
+      <span class="grow"></span>
+      <div class="fig"><small>Hours this week</small><strong><span id="week-total">{{ card.hours }}</span></strong></div>
+      <div class="fig"><small>Certified this week</small><strong>{{ '%.2f' % (card.certified | float) if card.certified else '—' }}</strong></div>
+      <div class="fig"><small>Approved to date</small><strong>{{ total }}</strong></div>
     </div>
+
+    {% if card.needsPhoto and card.status != 'pending' and not card.startsOn %}
+    <div class="tc-msg need-photo"><span><strong>Add your profile photo to use your timecard.</strong> It's required before you can log hours, and it goes on your ID card.</span>
+      <button class="btn small" type="button" data-photo-upload>Upload photo</button></div>
+    {% endif %}
+    {% if card.startsOn %}
+    <div class="tc-msg"><strong>Week {{ card.week }} hasn't started yet.</strong> It starts {{ card.startsOn }}. You can log hours once the day you work has come.</div>
+    {% elif card.status == 'pending' %}
+    <div class="tc-msg pending"><strong>Submitted {{ card.submittedOn }} · waiting for approval.</strong> You'll get an email once it's reviewed. To change something, Withdraw it, fix it and submit again.{% if card.certified %} Week {{ card.week }} was already approved at {{ card.certified }} hours; this is a correction.{% endif %}</div>
+    {% elif card.status == 'draft' %}
+    <div class="tc-msg"><strong>Draft · saved {{ card.savedOn }}.</strong> Not submitted yet.{% if card.lastStatus == 'declined' %} Your last submission wasn't approved{% if card.declineReason %}: “{{ card.declineReason }}”{% endif %}.{% elif card.certified %} Week {{ card.week }} was approved at {{ card.certified }} hours; submitting sends a correction.{% endif %}</div>
+    {% elif card.status == 'approved' %}
+    <div class="tc-msg approved"><strong>Approved {{ card.reviewedOn or card.certifiedOn }} · {{ card.certified or card.hours }} hours certified.</strong> Spotted a mistake? Change a punch and submit a correction.</div>
+    {% elif card.status == 'declined' %}
+    <div class="tc-msg declined"><strong>Not approved{% if card.reviewedOn %} · {{ card.reviewedOn }}{% endif %}.</strong> Fix the punches below and submit again.{% if card.certified %} Week {{ card.week }} stays approved at {{ card.certified }} hours until a correction is approved.{% endif %}{% if card.declineReason %}<span class="reason">{{ card.declineReason }}</span>{% endif %}</div>
+    {% elif not start_date %}
+    <div class="tc-msg"><strong>Your start date isn't set yet.</strong> Weeks count from it once your admin sets it; until then days show by number.</div>
+    {% endif %}
+
+    <div class="grid-err" id="grid-err" role="alert" hidden></div>
     <div class="grid-wrap">
-      <table class="sheet">
-        <thead><tr><th scope="col" style="width:9.5rem">Day</th><th scope="col">Shifts (in – out)</th><th scope="col" class="num">Daily</th><th scope="col" class="num">Period</th></tr></thead>
-        <tbody id="days"></tbody>
+      <table class="punch">
+        <thead><tr>
+          <th scope="col"><span class="sr">Add or remove a shift</span></th><th scope="col">Date</th>
+          <th scope="col" class="io">In</th><th scope="col" class="io">Out</th>
+          <th scope="col" class="num shift">Shift</th><th scope="col" class="num">Daily</th><th scope="col" class="num period">Period</th>
+          <th class="fill" aria-hidden="true"></th>
+        </tr></thead>
+        <tbody id="grid"></tbody>
       </table>
     </div>
-    <div class="note">
-      <label for="note">Note for your approver <span style="font-weight:600;text-transform:none;letter-spacing:0;color:var(--muted)">(optional)</span></label>
-      <textarea id="note" maxlength="{{ max_note }}" placeholder="Anything they should know about this week">{{ card.note or '' }}</textarea>
-      <div class="count"><span id="note-count">0</span> / {{ max_note }}</div>
-    </div>
-    <div class="actions">
-      <p id="action-hint">{% if card.status == 'pending' %}Waiting for approval. Withdraw it to make changes.{% elif card.startsOn %}This week hasn't started.{% else %}Saving keeps a draft only you can see. Submitting sends it to your approver.{% endif %}</p>
-      <div class="go">
-        {% if card.status == 'pending' %}
-        <button class="btn quiet" type="button" id="withdraw">Withdraw</button>
-        {% elif not card.startsOn %}
-        <button class="btn quiet" type="button" id="save">Save draft</button>
-        <button class="btn" type="button" id="submit">{{ 'Submit correction' if card.certified else 'Submit for approval' }}</button>
-        {% endif %}
-      </div>
-    </div>
-  </section>
+    {% if not card.startsOn and card.status != 'pending' and not card.needsPhoto %}
+    <div class="grid-hint">+ adds another shift on that day (up to {{ max_shifts }}), × removes one. Times: 9a, 9:30a, 5:30p, 930, 17:30.</div>
+    {% endif %}
 
-  {% set shown = weeks | selectattr('status') | list %}
-  {% if shown or current_week %}
-  <section class="card" aria-labelledby="weeks-h">
-    <h2 id="weeks-h">All weeks <span style="text-transform:none;letter-spacing:0;font-weight:700;color:var(--muted)">{{ total }} h approved</span></h2>
-    <div class="grid-wrap">
-      <table class="weeks">
-        <thead><tr><th scope="col">Week</th><th scope="col">Dates</th><th scope="col">Status</th><th scope="col" class="num">On timecard</th><th scope="col" class="num">Certified</th></tr></thead>
+    <div class="tabs" role="tablist" aria-label="More about this week">
+      <button role="tab" id="tab-totals" aria-controls="panel-totals" aria-selected="true">Totals</button>
+      <button role="tab" id="tab-note" aria-controls="panel-note" aria-selected="false" tabindex="-1">Note for approver</button>
+      <button role="tab" id="tab-weeks" aria-controls="panel-weeks" aria-selected="false" tabindex="-1">All weeks</button>
+    </div>
+    <div class="panel" id="panel-totals" role="tabpanel" aria-labelledby="tab-totals">
+      <table class="totals">
+        <thead><tr><th scope="col">Hours</th><th scope="col" class="num">This week</th></tr></thead>
         <tbody>
-          {% for w in weeks if w.status or (current_week and w.week <= current_week) %}
-          <tr {% if w.week == card.week %}class="on"{% endif %}>
-            <td><a href="/me/timecard?week={{ w.week }}">Week {{ w.week }}</a></td>
-            <td>{{ w.range or '—' }}</td>
-            <td>{% if w.status %}<span class="pill {{ w.status }}">{{ 'Correction not approved' if w.status == 'declined' and w.certified else {'draft': 'Draft', 'pending': 'Waiting', 'approved': 'Approved', 'declined': 'Not approved'}[w.status] }}</span>{% else %}<span class="pill none">Not started</span>{% endif %}</td>
-            <td class="num">{{ w.hours or '—' }}</td>
-            <td class="num">{{ w.certified or '—' }}</td>
-          </tr>
-          {% endfor %}
+          <tr><td>Hours worked</td><td class="num" id="tot-hours">{{ card.hours }}</td></tr>
+          <tr><td>Days worked</td><td class="num" id="tot-days">0</td></tr>
+          <tr><td>Shifts</td><td class="num" id="tot-shifts">0</td></tr>
+          <tr><td>Certified for this week</td><td class="num">{{ '%.2f' % (card.certified | float) if card.certified else '—' }}</td></tr>
         </tbody>
       </table>
     </div>
+    <div class="panel note" id="panel-note" role="tabpanel" aria-labelledby="tab-note" hidden>
+      <label for="note">Note for your approver (optional)</label>
+      <textarea id="note" maxlength="{{ max_note }}" placeholder="Anything they should know about this week">{{ card.note or '' }}</textarea>
+      <div class="count"><span id="note-count">0</span> / {{ max_note }}</div>
+    </div>
+    <div class="panel" id="panel-weeks" role="tabpanel" aria-labelledby="tab-weeks" hidden>
+      {% set shown = weeks | selectattr('status') | list %}
+      {% if shown or current_week %}
+      <div class="grid-wrap">
+        <table class="weeks">
+          <thead><tr><th scope="col">All weeks</th><th scope="col">Dates</th><th scope="col">Status</th><th scope="col" class="num">On timecard</th><th scope="col" class="num">Certified</th></tr></thead>
+          <tbody>
+            {% for w in weeks | reverse if w.status or w.week == current_week %}
+            <tr {% if w.week == card.week %}class="on"{% endif %}>
+              <td><a href="/me/timecard?week={{ w.week }}">Week {{ w.week }}</a></td>
+              <td>{{ w.range or '—' }}</td>
+              <td>{% if w.status %}<span class="pill {{ w.status }}">{{ 'Correction not approved' if w.status == 'declined' and w.certified else labels[w.status] }}</span>{% else %}<span class="pill none">Not started</span>{% endif %}</td>
+              <td class="num">{{ w.hours or '—' }}</td>
+              <td class="num">{{ w.certified or '—' }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="muted-cell" style="margin:.8rem 0 0">{{ total }} hours approved in all.</p>
+      {% else %}
+      <p class="muted-cell" style="margin:0">No weeks logged yet.</p>
+      {% endif %}
+    </div>
   </section>
-  {% endif %}
 {% endblock %}
 
 {% block scripts %}
@@ -181,155 +247,219 @@
 (() => {
   const CARD = {{ card | tojson }};
   const MAX_SHIFTS = {{ max_shifts | int }};
-  const locked = CARD.status === 'pending' || Boolean(CARD.startsOn);
-  const tbody = document.getElementById('days');
+  const locked = CARD.status === 'pending' || Boolean(CARD.startsOn) || Boolean(CARD.needsPhoto);
+  const grid = document.getElementById('grid');
+  const gridErr = document.getElementById('grid-err');
   const note = document.getElementById('note');
   const noteCount = document.getElementById('note-count');
   let dirty = false;
 
-  // The week as the employee is editing it: [[in, out], ...] for each day.
+  // Punches as "HH:MM" (or what was typed, if it isn't a time yet), per day.
   const shifts = CARD.days.map(day => day.shifts.map(pair => [pair[0], pair[1]]));
+  const editable = index => !locked && !CARD.future[index];
+  shifts.forEach((list, index) => { if (!list.length && editable(index)) list.push(['', '']); });
 
-  const toMinutes = value => {
-    const match = /^(\d{2}):(\d{2})$/.exec(value || '');
-    return match ? Number(match[1]) * 60 + Number(match[2]) : null;
-  };
-  const hoursText = minutes => (Math.floor((minutes * 100 + 30) / 60) / 100).toFixed(2);
-
-  function dayProblem(list) {
-    const done = [];
-    for (const [start, end] of list) {
-      if (!start && !end) continue;
-      if (!start || !end) return 'Enter both the In and the Out time.';
-      const a = toMinutes(start), b = toMinutes(end);
-      if (b <= a) return `Out (${end}) has to be after In (${start}). Split a shift past midnight into two days.`;
-      done.push([a, b, start, end]);
+  // "9", "9a", "9:30am", "930", "5:30 PM", "17:30" → "HH:MM"; null if it isn't a time.
+  function parseTime(text) {
+    const value = String(text || '').trim().toLowerCase().replace(/\s+/g, '').replace(/\./g, '');
+    if (!value) return '';
+    const match = /^(\d{1,2})(?::?(\d{2}))?(a|am|p|pm)?$/.exec(value);
+    if (!match) return null;
+    let hours = Number(match[1]);
+    const minutes = Number(match[2] || 0);
+    const half = match[3] ? match[3][0] : '';
+    if (minutes > 59) return null;
+    if (half) {
+      if (hours < 1 || hours > 12) return null;
+      if (half === 'p' && hours < 12) hours += 12;
+      if (half === 'a' && hours === 12) hours = 0;
+    } else if (hours > 23) {
+      return null;
     }
-    done.sort((x, y) => x[0] - y[0]);
-    for (let i = 1; i < done.length; i++) {
-      if (done[i][0] < done[i - 1][1]) return `${done[i - 1][2]}–${done[i - 1][3]} and ${done[i][2]}–${done[i][3]} overlap.`;
-    }
-    return '';
+    return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
   }
+  const isTime = value => /^([01]\d|2[0-3]):[0-5]\d$/.test(value || '');
+  const toMinutes = value => isTime(value) ? Number(value.slice(0, 2)) * 60 + Number(value.slice(3)) : null;
+  function showTime(value) {
+    if (!isTime(value)) return value || '';
+    const hours = Number(value.slice(0, 2));
+    return `${hours % 12 || 12}:${value.slice(3)} ${hours < 12 ? 'AM' : 'PM'}`;
+  }
+  const hoursText = minutes => (Math.floor((minutes * 100 + 30) / 60) / 100).toFixed(2);
   const shiftMinutes = ([start, end]) => {
     const a = toMinutes(start), b = toMinutes(end);
     return a !== null && b !== null && b > a ? b - a : 0;
   };
 
-  function render() {
-    tbody.textContent = '';
-    CARD.days.forEach((day, index) => {
-      const future = CARD.future[index];
-      const tr = document.createElement('tr');
-      if (future) tr.className = 'future';
-      else if (index === CARD.todayIndex) tr.className = 'today';
-
-      const label = document.createElement('td');
-      const [weekday, ...rest] = day.label.split(', ');
-      label.innerHTML = '<div class="day"></div>';
-      label.firstChild.textContent = weekday;
-      if (rest.length) { const small = document.createElement('small'); small.textContent = rest.join(', '); label.firstChild.appendChild(small); }
-      tr.appendChild(label);
-
-      const cell = document.createElement('td');
-      const wrap = document.createElement('div');
-      wrap.className = 'shifts';
-      const problem = dayProblem(shifts[index]);
-      shifts[index].forEach((pair, n) => wrap.appendChild(shiftChip(day, index, n, pair, Boolean(problem))));
-      if (!locked && !future && shifts[index].length < MAX_SHIFTS) {
-        const add = document.createElement('button');
-        add.type = 'button';
-        add.className = 'add';
-        add.textContent = shifts[index].length ? '+ Add shift' : '+ Clock in / out';
-        add.addEventListener('click', () => {
-          shifts[index].push(['', '']);
-          dirty = true;
-          render();
-          const inputs = tbody.rows[index].querySelectorAll('input[type="time"]');
-          inputs[inputs.length - 2].focus();
-        });
-        wrap.appendChild(add);
+  // What's wrong with a day's punches: {message, bad: Set of "n:side"} or null.
+  function dayProblem(list) {
+    const bad = new Set(), done = [];
+    let message = '';
+    list.forEach(([start, end], n) => {
+      if (!start && !end) return;
+      if (!start || !end) { bad.add(`${n}:${start ? 1 : 0}`); message = message || `missed punch: enter the ${start ? 'Out' : 'In'} time.`; return; }
+      if (!isTime(start) || !isTime(end)) {
+        if (!isTime(start)) bad.add(`${n}:0`);
+        if (!isTime(end)) bad.add(`${n}:1`);
+        message = message || 'enter times like 9a, 5:30p or 17:30.';
+        return;
       }
-      if (!shifts[index].length && (locked || future)) {
-        const none = document.createElement('span');
-        none.className = 'muted-cell';
-        none.textContent = future ? 'Upcoming' : 'No shifts';
-        wrap.appendChild(none);
+      if (toMinutes(end) <= toMinutes(start)) {
+        bad.add(`${n}:1`);
+        message = message || `Out (${showTime(end)}) has to be after In (${showTime(start)}). Split a shift past midnight across two days.`;
+        return;
       }
-      cell.appendChild(wrap);
-      if (problem) {
-        const err = document.createElement('div');
-        err.className = 'row-err';
-        err.textContent = problem;
-        cell.appendChild(err);
-      }
-      tr.appendChild(cell);
-
-      const daily = document.createElement('td');
-      daily.className = 'num daily';
-      const period = document.createElement('td');
-      period.className = 'num period';
-      tr.append(daily, period);
-      tbody.appendChild(tr);
+      done.push([toMinutes(start), toMinutes(end), n]);
     });
-    totals();
-  }
-
-  function shiftChip(day, index, n, pair, hasProblem) {
-    const chip = document.createElement('div');
-    chip.className = 'shift' + (hasProblem ? ' bad' : '');
-    ['In', 'Out'].forEach((which, side) => {
-      const id = `d${index}s${n}${which}`;
-      const label = document.createElement('label');
-      label.htmlFor = id;
-      label.textContent = which;
-      const input = document.createElement('input');
-      input.type = 'time';
-      input.id = id;
-      input.step = 60;
-      input.value = pair[side] || '';
-      input.disabled = locked;
-      input.setAttribute('aria-label', `${day.label}, shift ${n + 1}, ${which.toLowerCase()}`);
-      input.addEventListener('input', () => { shifts[index][n][side] = input.value; dirty = true; totals(); });
-      input.addEventListener('change', () => { shifts[index][n][side] = input.value; render(); refocus(id); });
-      chip.append(label, input);
-    });
-    const len = document.createElement('span');
-    len.className = 'len';
-    const minutes = shiftMinutes(pair);
-    len.textContent = minutes ? `${hoursText(minutes)} h` : '';
-    chip.appendChild(len);
-    if (!locked) {
-      const x = document.createElement('button');
-      x.type = 'button';
-      x.className = 'x';
-      x.textContent = '×';
-      x.setAttribute('aria-label', `Remove ${day.label} shift ${n + 1}`);
-      x.addEventListener('click', () => { shifts[index].splice(n, 1); dirty = true; render(); });
-      chip.appendChild(x);
+    done.sort((x, y) => x[0] - y[0]);
+    for (let i = 1; i < done.length; i++) {
+      if (done[i][0] < done[i - 1][1]) {
+        bad.add(`${done[i][2]}:0`); bad.add(`${done[i - 1][2]}:1`);
+        message = message || 'two shifts overlap.';
+      }
     }
-    return chip;
+    return message ? { message, bad } : null;
   }
 
-  function refocus(id) {
-    const again = document.getElementById(id);
-    if (again) again.focus();
+  function cell(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text;
+    return el;
   }
 
-  function totals() {
-    let running = 0;
-    shifts.forEach((list, index) => {
+  function render() {
+    grid.textContent = '';
+    CARD.days.forEach((day, index) => {
+      const list = shifts[index];
+      const rows = list.length ? list : [null];
+      const [weekday, ...rest] = day.label.split(', ');
+      rows.forEach((pair, n) => {
+        const tr = document.createElement('tr');
+        tr.dataset.day = index;
+        tr.dataset.n = n;
+        const classes = [];
+        if (CARD.future[index]) classes.push('future');
+        else if (index === CARD.todayIndex) classes.push('today');
+        else if (index % 2 === 1) classes.push('band');
+        if (n === rows.length - 1) classes.push('day-end');
+        tr.className = classes.join(' ');
+
+        const acts = cell('td', 'acts');
+        if (editable(index) && pair) {
+          if (list.length < MAX_SHIFTS) {
+            const add = cell('button', 'add', '+');
+            add.type = 'button';
+            add.title = 'Add a shift on this day';
+            add.setAttribute('aria-label', `Add a shift on ${day.label}`);
+            add.addEventListener('click', () => {
+              list.splice(n + 1, 0, ['', '']);
+              dirty = true; render(); focusCell(index, n + 1, 0);
+            });
+            acts.appendChild(add);
+          }
+          const del = cell('button', 'del', '×');
+          del.type = 'button';
+          del.title = list.length > 1 ? 'Remove this shift' : 'Clear this shift';
+          del.setAttribute('aria-label', `${list.length > 1 ? 'Remove' : 'Clear'} ${day.label} shift ${n + 1}`);
+          del.addEventListener('click', () => {
+            if (list.length > 1) list.splice(n, 1); else list[0] = ['', ''];
+            dirty = true; render(); focusCell(index, Math.max(0, n - 1), 0);
+          });
+          acts.appendChild(del);
+        }
+        tr.appendChild(acts);
+
+        const date = cell('td', 'date');
+        if (n === 0) {
+          date.textContent = weekday;
+          if (rest.length) date.appendChild(cell('small', '', rest.join(', ')));
+          if (index === CARD.todayIndex) date.appendChild(cell('span', 'now', 'Today'));
+        }
+        tr.appendChild(date);
+
+        if (pair) {
+          ['In', 'Out'].forEach((which, side) => {
+            const td = cell('td', 'io');
+            const input = cell('input', 'punch');
+            input.type = 'text';
+            input.inputMode = 'text';
+            input.autocomplete = 'off';
+            input.spellcheck = false;
+            input.value = showTime(pair[side]);
+            input.placeholder = editable(index) ? (side ? '5:00 PM' : '9:00 AM') : '';
+            input.readOnly = !editable(index);
+            input.dataset.side = side;
+            input.setAttribute('aria-label', `${day.label}, shift ${n + 1}, ${which}`);
+            input.addEventListener('input', () => { dirty = true; });
+            input.addEventListener('blur', () => {
+              const parsed = parseTime(input.value);
+              list[n][side] = parsed === null ? input.value.trim() : parsed;
+              if (parsed) input.value = showTime(parsed);
+              refresh();
+            });
+            input.addEventListener('keydown', event => {
+              if (event.key === 'Enter') { event.preventDefault(); input.blur(); moveFrom(input); }
+            });
+            td.appendChild(input);
+            tr.appendChild(td);
+          });
+        } else {
+          const empty = cell('td', 'muted-cell', CARD.future[index] ? 'Upcoming' : '—');
+          empty.colSpan = 2;
+          tr.appendChild(empty);
+        }
+        tr.appendChild(cell('td', 'num shift'));
+        tr.appendChild(cell('td', 'num daily'));
+        tr.appendChild(cell('td', 'num period'));
+        tr.appendChild(cell('td', 'fill'));
+        grid.appendChild(tr);
+      });
+    });
+    refresh();
+  }
+
+  function focusCell(day, n, side) {
+    const row = grid.querySelector(`tr[data-day="${day}"][data-n="${n}"]`);
+    const input = row && row.querySelectorAll('input.punch')[side];
+    if (input) input.focus();
+  }
+  function moveFrom(input) {
+    const inputs = [...grid.querySelectorAll('input.punch:not([readonly])')];
+    const next = inputs[inputs.indexOf(input) + 1];
+    if (next) next.focus();
+  }
+
+  // Totals, missed punches and the error line, without rebuilding the grid.
+  function refresh() {
+    let running = 0, days = 0, count = 0, firstProblem = '';
+    CARD.days.forEach((day, index) => {
+      const list = shifts[index];
       const minutes = list.reduce((sum, pair) => sum + shiftMinutes(pair), 0);
       running += minutes;
-      const row = tbody.rows[index];
-      row.querySelector('.daily').textContent = minutes ? hoursText(minutes) : '—';
-      row.querySelector('.period').textContent = running ? hoursText(running) : '—';
-      row.querySelectorAll('.shift').forEach((chip, n) => {
-        const m = shiftMinutes(list[n] || ['', '']);
-        chip.querySelector('.len').textContent = m ? `${hoursText(m)} h` : '';
+      if (minutes) days += 1;
+      count += list.filter(pair => shiftMinutes(pair) > 0).length;
+      const problem = dayProblem(list);
+      if (problem && !firstProblem) firstProblem = `${day.label}: ${problem.message}`;
+      const rows = grid.querySelectorAll(`tr[data-day="${index}"]`);
+      rows.forEach((row, n) => {
+        const pair = list[n];
+        row.querySelector('.shift').textContent = pair && shiftMinutes(pair) ? hoursText(shiftMinutes(pair)) : '';
+        const last = n === rows.length - 1;
+        row.querySelector('.daily').textContent = last ? (minutes ? hoursText(minutes) : (CARD.future[index] ? '' : '0.00')) : '';
+        row.querySelector('.period').textContent = last && !CARD.future[index] ? hoursText(running) : '';
+        row.querySelectorAll('input.punch').forEach(input => {
+          input.classList.toggle('bad', Boolean(problem && problem.bad.has(`${n}:${input.dataset.side}`)));
+        });
       });
     });
     document.getElementById('week-total').textContent = hoursText(running);
+    document.getElementById('tot-hours').textContent = hoursText(running);
+    document.getElementById('tot-days').textContent = days;
+    document.getElementById('tot-shifts').textContent = count;
+    gridErr.hidden = !firstProblem;
+    gridErr.textContent = firstProblem ? `Fix this before saving. ${firstProblem}` : '';
+    return firstProblem;
   }
 
   function payload(action) {
@@ -341,14 +471,6 @@
     return { week: CARD.week, entries, note: note.value.trim(), action };
   }
 
-  function firstProblem() {
-    for (let i = 0; i < shifts.length; i++) {
-      const problem = dayProblem(shifts[i]);
-      if (problem) return `${CARD.days[i].label}: ${problem}`;
-    }
-    return '';
-  }
-
   function flashAndReload(message) {
     dirty = false;
     try { sessionStorage.setItem('flyby-timecard-flash', message); } catch (err) { /* private mode */ }
@@ -356,12 +478,13 @@
   }
 
   async function go(action, button) {
-    const problem = firstProblem();
+    if (document.activeElement && document.activeElement.classList.contains('punch')) document.activeElement.blur();
+    const problem = refresh();
     if (problem) { notify(problem, true); return; }
     const body = payload(action);
     if (action === 'submit') {
-      const total = document.getElementById('week-total').textContent;
       if (!Object.keys(body.entries).length) { notify('Add at least one shift before submitting.', true); return; }
+      const total = document.getElementById('week-total').textContent;
       if (!confirm(`Submit week ${CARD.week} for approval with ${total} hours?`)) return;
     }
     button.disabled = true;
@@ -387,6 +510,25 @@
   const countNote = () => { noteCount.textContent = note.value.length; };
   note.addEventListener('input', () => { dirty = true; countNote(); });
   countNote();
+
+  // Tabs: Totals, Note for approver, All weeks.
+  const tabs = [...document.querySelectorAll('.tabs [role="tab"]')];
+  function choose(tab) {
+    tabs.forEach(other => {
+      const on = other === tab;
+      other.setAttribute('aria-selected', String(on));
+      other.tabIndex = on ? 0 : -1;
+      document.getElementById(other.getAttribute('aria-controls')).hidden = !on;
+    });
+  }
+  tabs.forEach((tab, i) => {
+    tab.addEventListener('click', () => choose(tab));
+    tab.addEventListener('keydown', event => {
+      const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
+      if (step) { const next = tabs[(i + step + tabs.length) % tabs.length]; choose(next); next.focus(); }
+    });
+  });
+  if (CARD.note) choose(document.getElementById('tab-note'));
 
   document.getElementById('week-pick').addEventListener('change', event => {
     window.location.href = `/me/timecard?week=${event.target.value}`;

@@ -19,6 +19,7 @@ renders the same in Gmail, Outlook and Apple Mail. Every email also carries a
 plain-text version saying the same thing.
 """
 
+import os
 from datetime import datetime
 from html import escape
 
@@ -28,6 +29,9 @@ MUTED = "#64748b"
 LINE = "#e2e8f0"
 ACCENT = "#2563eb"
 PAPER = "#f1f5f9"
+# The Flyby wordmark at the top of every email. Mail apps load images from a public
+# address, so this is the live backend's copy (1228×392, shown at 120×38).
+LOGO_URL = os.getenv("EMAIL_LOGO_URL", "https://api.flybyai.net/static/assets/flyby-logo.png?v=3")
 
 
 # ---------------------------------------------------------------------------
@@ -60,6 +64,13 @@ def _paragraph(text, muted=False):
             f'color:{MUTED if muted else INK};">{escape(text)}</p>')
 
 
+def _logo_row():
+    """The logo row above the card. If images are off, the alt text shows "Flyby" in the brand blue."""
+    return (f'<tr><td style="padding:0 4px 16px;"><img src="{escape(LOGO_URL, quote=True)}" width="120" height="38" '
+            f'alt="Flyby" style="display:block;width:120px;height:38px;border:0;outline:none;text-decoration:none;'
+            f'font-size:18px;font-weight:700;color:#4084E5;"></td></tr>')
+
+
 def _page(heading, body_html, footer=None):
     """Wrap a message body in the shared frame."""
     footer = footer or f"You're receiving this because you have a {BRAND} account."
@@ -70,7 +81,7 @@ def _page(heading, body_html, footer=None):
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:{PAPER};">
 <tr><td align="center" style="padding:32px 16px;">
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-<tr><td style="padding:0 4px 16px;font-size:17px;font-weight:700;color:{ACCENT};letter-spacing:-0.01em;">{BRAND}</td></tr>
+{_logo_row()}
 <tr><td style="background:#ffffff;border:1px solid {LINE};border-radius:14px;padding:30px 30px 26px;">
 <h1 style="margin:0 0 16px;font-size:21px;line-height:1.3;font-weight:700;color:{INK};">{escape(heading)}</h1>
 {body_html}
@@ -465,7 +476,7 @@ def _banner_page(eyebrow, heading, body_html, footer):
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:{PAPER};">
 <tr><td align="center" style="padding:32px 16px;">
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
-<tr><td style="padding:0 4px 16px;font-size:17px;font-weight:700;color:{ACCENT};letter-spacing:-0.01em;">{BRAND}</td></tr>
+{_logo_row()}
 <tr><td style="background:#ffffff;border:1px solid {LINE};border-radius:14px;overflow:hidden;">
 <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
 <tr><td style="background:{BRAND_BLUE};background-image:linear-gradient(135deg,{BRAND_BLUE},{ACCENT});padding:24px 30px 22px;border-radius:14px 14px 0 0;">

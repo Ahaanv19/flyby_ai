@@ -1,0 +1,157 @@
+{% extends "portal/base.html" %}
+{#
+  The staff ID card (/me/card): front and back, drawn from the profile every
+  time, so it's always current. Sized in em: 33.75em × 21.25em, which prints
+  at exactly 3.375 × 2.125 in (a bank card) with the print font size of 0.1in.
+#}
+{% block title %}ID card{% endblock %}
+{% block style %}
+    .id-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .7rem 1.1rem; margin-bottom: 20px; }
+    .id-tools p { margin: 0; color: var(--muted); font-size: 14px; max-width: 70ch; }
+    .sides { display: flex; flex-wrap: wrap; gap: 24px; font-size: min(14px, calc((100vw - 40px) / 33.75)); }
+    .face { margin: 0; }
+    .face figcaption { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
+    .print-note { display: none; }
+    @media (max-width: 560px) { .id-about dl.facts > div { grid-template-columns: minmax(0, 1fr); gap: .25rem; } }
+
+    /* The card */
+    .idc { position: relative; width: 33.75em; height: 21.25em; overflow: hidden; border-radius: 1.25em; background: #fff;
+           color: #0F172A; box-shadow: 0 1px 3px rgba(15, 23, 42, .18), 0 0 0 1px rgba(15, 23, 42, .1); }
+    .idc * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .idc img { display: block; }
+
+    .idc .mark-bg { position: absolute; right: -2.6em; top: 5.2em; width: 14.5em; height: auto; opacity: .07; pointer-events: none; }
+    .idc-head { position: absolute; inset: 0 0 auto 0; height: 4.6em; padding: 0 1.6em; display: flex; align-items: center; justify-content: space-between; }
+    .idc-logo { height: 2.35em; width: auto; }
+    .idc-kind { text-align: right; line-height: 1.15; }
+    .idc-kind b { display: block; font-size: 1em; font-weight: 800; color: #141F38; }
+    .idc-kind small { font-size: .56em; font-weight: 800; letter-spacing: .16em; text-transform: uppercase; color: #5E6878; }
+    .idc-rule { position: absolute; left: 0; right: 0; top: 4.6em; height: .45em; background: linear-gradient(90deg, #141F38, #4084E5 62%, #8DB3EE); }
+
+    .idc-photo { position: absolute; left: 1.6em; top: 6.3em; width: 8.4em; height: 10.5em; border-radius: .7em; overflow: hidden;
+                 display: grid; place-items: center; background: linear-gradient(140deg, #4F7FD0, #8DB3EE);
+                 border: .2em solid #fff; box-shadow: 0 .35em 1em rgba(15, 23, 42, .28); }
+    .idc-photo img { width: 100%; height: 100%; object-fit: cover; }
+    .idc-photo span { font-size: 3em; font-weight: 800; color: #fff; letter-spacing: .02em; }
+
+    .idc-who { position: absolute; left: 11.7em; right: 1.6em; top: 6.35em; bottom: 4.45em; display: flex; flex-direction: column; }
+    .idc-name { font-size: 1.75em; font-weight: 800; line-height: 1.12; letter-spacing: -.012em; text-wrap: balance; overflow-wrap: anywhere; }
+    .idc-name.long { font-size: 1.4em; }
+    .idc-role { margin-top: .3em; font-size: .95em; font-weight: 700; color: #2F64C8; }
+    .idc-fields { margin: auto 0 0; display: grid; grid-template-columns: auto auto; justify-content: start; gap: 0 1.6em; }
+    .idc-fields dt { font-size: .55em; font-weight: 800; letter-spacing: .15em; text-transform: uppercase; color: #5E6878; }
+    .idc-fields dd { margin: .2em 0 0; font-size: .98em; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .idc-fields dd.idc-num { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1.32em; letter-spacing: .1em; color: #141F38; }
+
+    .idc-band { position: absolute; left: 0; right: 0; bottom: 0; height: 3.5em; padding: 0 1.6em; display: flex; align-items: center;
+                justify-content: space-between; background: #141F38; color: #fff; }
+    .idc-band.intern { background: linear-gradient(90deg, #2F64C8, #4084E5); }
+    .idc-band span { font-size: 1.15em; font-weight: 800; letter-spacing: .34em; text-transform: uppercase; }
+    .idc-band small { font-size: .72em; font-weight: 700; letter-spacing: .06em; color: #C7D7F5; }
+
+    /* Back */
+    .idc.back { background: linear-gradient(180deg, #fff, #F3F6FC); }
+    .idc-stripe { position: absolute; left: 0; right: 0; top: 1.7em; height: 4em; background: linear-gradient(180deg, #232C40, #141B2B 55%, #1E2638); }
+    .idc-sign { position: absolute; left: 1.6em; top: 7.1em; width: 19em; }
+    .idc-sign .strip { height: 2.9em; border: .1em solid #CBD3DF; border-radius: .25em;
+                       background: repeating-linear-gradient(135deg, #fff 0 .32em, #EAF0FB .32em .64em); }
+    .idc-sign small, .idc-meta small { display: block; margin-top: .45em; font-size: .52em; font-weight: 800; letter-spacing: .15em;
+                                       text-transform: uppercase; color: #5E6878; }
+    .idc-meta { position: absolute; left: 21.9em; right: 1.4em; top: 6.9em; display: grid; gap: .5em; }
+    .idc-meta small { margin: 0 0 .25em; }
+    .idc-meta strong { display: block; font-size: .78em; font-weight: 700; line-height: 1.2; white-space: nowrap; }
+    .idc-meta span { display: block; margin-top: .15em; font-size: .64em; color: #28354B; }
+    .idc-code { position: absolute; left: 1.6em; top: 12em; width: 19em; padding: .45em .5em .35em; border-radius: .3em; background: #fff;
+                border: .1em solid #E3E8F0; text-align: center; }
+    .idc-code svg { display: block; width: 100%; height: 3.1em; fill: #0F172A; }
+    .idc-code span { display: block; margin-top: .2em; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .7em;
+                     letter-spacing: .32em; color: #28354B; }
+    .idc-backlogo { position: absolute; right: 1.6em; top: 14.5em; height: 2.1em; width: auto; }
+    .idc-fine { position: absolute; left: 1.6em; right: 1.6em; bottom: 1em; margin: 0; font-size: .62em; line-height: 1.38; color: #5E6878; }
+
+    @media print {
+      @page { size: letter portrait; margin: .5in; }
+      html, body { background: #fff !important; min-height: 0; }
+      header.top, nav.pages, section.me, main > h1, main > .lede, .id-tools, .notice, .id-about, footer.foot, #toast, .face figcaption { display: none !important; }
+      .wrap.page { display: block; width: auto; margin: 0; padding: 0; }
+      .sides { font-size: .1in; gap: 0; flex-wrap: nowrap; width: max-content; border: .5pt solid #8A96AA; border-radius: .125in; overflow: hidden; }
+      .idc { border-radius: 0; box-shadow: none; }
+      .face + .face .idc { border-left: .75pt dashed #8A96AA; }
+      .print-note { display: block; margin-top: .14in; font-size: 8pt; color: #5E6878; }
+    }
+{% endblock %}
+{% block main %}
+  <h1>ID card</h1>
+  <p class="lede">Your Flyby AI staff ID, made from your profile. It updates itself: change your photo or role and the card changes with it.</p>
+
+  {% if not person.photo %}
+  <div class="notice" role="note"><span><strong>Upload your profile photo.</strong> Your card shows your initials until you do, and your timecard stays locked without one.</span>
+    <button class="btn small" type="button" data-photo-upload>Upload photo</button></div>
+  {% endif %}
+
+  <div class="id-tools">
+    <button class="btn" type="button" id="print-card">Print card</button>
+    <p>Print at <strong>Actual size</strong> (Scale 100%). Cut along the outer line, fold on the dashed line, and slip it into a badge holder.</p>
+  </div>
+
+  <div class="sides">
+    <figure class="face">
+      <figcaption>Front</figcaption>
+      <article class="idc front" aria-label="Front of the ID card">
+        <img class="mark-bg" src="/static/assets/flyby-icon.png" alt="">
+        <header class="idc-head">
+          <img class="idc-logo" src="/static/assets/flyby-logo.png?v=3" alt="Flyby">
+          <span class="idc-kind"><b>Flyby AI</b><small>Identification card</small></span>
+        </header>
+        <div class="idc-rule"></div>
+        <div class="idc-photo">{% if person.photo %}<img src="{{ person.photo }}" alt="Photo of {{ person.name }}">{% else %}<span aria-hidden="true">{{ person.initials }}</span>{% endif %}</div>
+        <div class="idc-who">
+          <div class="idc-name{% if person.name|length > 22 %} long{% endif %}">{{ person.name }}</div>
+          <div class="idc-role">{{ person.role }}</div>
+          <dl class="idc-fields">
+            <div><dt>Flyby ID</dt><dd class="idc-num">{{ card.flybyId or '—' }}</dd></div>
+            <div><dt>Start date</dt><dd>{{ card.started or '—' }}</dd></div>
+          </dl>
+        </div>
+        <footer class="idc-band {{ card.designation|lower }}"><span>{{ card.designation }}</span><small>flybyai.net</small></footer>
+      </article>
+    </figure>
+
+    <figure class="face">
+      <figcaption>Back</figcaption>
+      <article class="idc back" aria-label="Back of the ID card">
+        <div class="idc-stripe"></div>
+        <div class="idc-sign"><div class="strip"></div><small>Signature</small></div>
+        <div class="idc-meta">
+          {% if card.supervisor %}<div><small>Supervisor</small><strong>{{ card.supervisor }}</strong><span>{{ card.supervisorEmail }}</span></div>{% endif %}
+          <div><small>Issued</small><strong>{{ card.issued }}</strong></div>
+        </div>
+        {% if card.barcode.bars %}
+        <div class="idc-code">
+          <svg viewBox="0 0 {{ card.barcode.width }} 60" preserveAspectRatio="none" shape-rendering="crispEdges" role="img" aria-label="Barcode for Flyby ID {{ card.barcode.text }}">{% for x, w in card.barcode.bars %}<rect x="{{ x }}" y="0" width="{{ w }}" height="60"/>{% endfor %}</svg>
+          <span>{{ card.barcode.text }}</span>
+        </div>
+        {% endif %}
+        <img class="idc-backlogo" src="/static/assets/flyby-logo.png?v=3" alt="Flyby">
+        <p class="idc-fine">This card identifies its holder as a member of Flyby AI. It isn't transferable and remains the property of Flyby AI. If found, please return it to Flyby AI: flybyai.net · ahaan@flybyai.net</p>
+      </article>
+    </figure>
+  </div>
+  <p class="print-note">Flyby AI ID card · {{ person.name }} · printed {{ card.issued }} · cut along the outer line, fold on the dashed line.</p>
+
+  <section class="card id-about" aria-labelledby="about-h" style="margin-top:24px">
+    <h2 id="about-h">About your card</h2>
+    <div class="in">
+      <dl class="facts">
+        <div><dt>What's on it</dt><dd>Your photo, full name, role, Flyby ID and start date on the front; a barcode of your Flyby ID{% if card.supervisor %}, your supervisor{% endif %} and the issue date on the back.</dd></div>
+        <div><dt>Printing</dt><dd>It prints at 3.375 × 2.125 in, the size of a bank card. If the colors come out blank, turn on <strong>Background graphics</strong> in the print dialog.</dd></div>
+        <div><dt>Lost it?</dt><dd>Print a new one{% if card.supervisor %} and let {{ card.supervisor }} know{% endif %}.</dd></div>
+      </dl>
+    </div>
+  </section>
+{% endblock %}
+{% block scripts %}
+  <script>
+    document.getElementById('print-card').addEventListener('click', () => window.print());
+  </script>
+{% endblock %}

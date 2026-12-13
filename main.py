@@ -78,7 +78,7 @@ from api.email_api import email_api
 from api.company_api import company_api, review_portal
 from api.company_billing import billing_api, summary as billing_summary
 from model.billing import BillingCharge, BillingInvoice  # noqa: F401  (tables made by db.create_all)
-from model.intern import (ADMIN_ROLE, DEFAULT_ROLE, MAX_WEEK, Intern, InternCertificate,
+from model.intern import (ADMIN_ROLE, DEFAULT_ROLE, MAX_WEEK, UNDATED_WEEKS, Intern, InternCertificate,
                           InternHours, ensureInternColumns, format_hours, new_flyby_id)
 from model.timecard import Timecard
 
@@ -557,6 +557,9 @@ CERT_CONTACT = INTERN_REPLY_TO
 CERT_TIMEZONE = "America/Los_Angeles"     # dates on emails and letters are Flyby's local dates
 # Who's emailed when an employee submits a timecard for approval.
 HOURS_APPROVER_EMAIL = os.getenv("HOURS_APPROVER_EMAIL", INTERN_REPLY_TO)
+# The supervisor named on every company profile and ID card (not on the supervisor's own).
+SUPERVISOR_NAME = os.getenv("SUPERVISOR_NAME", "Ahaan K Vaidyanathan")
+SUPERVISOR_EMAIL = os.getenv("SUPERVISOR_EMAIL", INTERN_REPLY_TO)
 MAX_PHOTO_BYTES = 8 * 1024 * 1024
 PHOTO_SIZE = 320                          # profile photos are kept as 320×320 JPEGs
 
@@ -1320,12 +1323,13 @@ def _person_view(account, employee, is_admin):
     """The identity shown top left on every profile page."""
     name = employee._name.strip()
     initials = "".join(part[:1] for part in name.split()[:2]).upper() or "?"
-    photo = f"/me/photo?v={int(employee._photo_updated_at.timestamp())}" if employee._photo_path else None
+    has_photo = _has_photo(employee)
+    photo = f"/me/photo?v={int(employee._photo_updated_at.timestamp())}" if has_photo else None
     if photo is None and is_admin:
         profile = current_user.profile if getattr(current_user, "is_authenticated", False) else None
         photo = profile.avatar_url if profile and profile.avatar_url else None
     return {"name": name, "firstName": name.split()[0] if name else "", "initials": initials, "role": employee.role,
-            "flybyId": employee._flyby_id, "photo": photo, "hasOwnPhoto": bool(employee._photo_path),
+            "flybyId": employee._flyby_id, "photo": photo, "hasOwnPhoto": has_photo,
             "isAdmin": is_admin, "portalId": account._portal_id if account else None}
 
 
@@ -1340,6 +1344,13 @@ def _no_profile_page():
     """An admin who isn't on the Employees list has no company profile yet."""
     page = render_template("portal/no_profile.html")
     return _profile_response(app.make_response((page, 404)))
+
+
+def _supervisor_for(account, employee):
+    """Who the person reports to, or None for the supervisor themselves."""
+    supervisor = SUPERVISOR_EMAIL.strip().lower()
+    own = {(employee._email or "").strip().lower(), ((account._google_email if account else None) or "").strip().lower()}
+    return None if not SUPERVISOR_NAME or (supervisor and supervisor in own) else SUPERVISOR_NAME
 
 
 def _hours_summary(employee):
@@ -1373,12 +1384,59 @@ def employee_profile():
         "currentWeek": week_for(employee._start_date, _local_today(), MAX_WEEK),
     }
     return _render_portal("portal/profile.html", account, employee, is_admin, active="profile", details=details,
-                          hours=_hours_summary(employee), certificates=certificates)
+                          hours=_hours_summary(employee), certificates=certificates,
+                          supervisor=_supervisor_for(account, employee), supervisor_email=SUPERVISOR_EMAIL)
+
+
+# Code 39 (any barcode scanner reads it): nine bars and spaces per character, three of them wide.
+_CODE39 = {"0": "nnnwwnwnn", "1": "wnnwnnnnw", "2": "nnwwnnnnw", "3": "wnwwnnnnn", "4": "nnnwwnnnw",
+           "5": "wnnwwnnnn", "6": "nnwwwnnnn", "7": "nnnwnnwnw", "8": "wnnwnnwnn", "9": "nnwwnnwnn",
+           "*": "nwnnwnwnn"}
+
+
+def _code39(digits, narrow=2, wide=5):
+    """The bars of a Code 39 barcode for a run of digits: ([(x, width), ...], total width with quiet zones)."""
+    x, bars = 10 * narrow, []
+    for char in f"*{digits}*":
+        for position, kind in enumerate(_CODE39[char]):
+            width = wide if kind == "w" else narrow
+            if position % 2 == 0:
+                bars.append((x, width))
+            x += width
+        x += narrow
+    return bars, x - narrow + 10 * narrow
+
+
+@app.route('/me/card')
+def employee_id_card():
+    """The staff ID card, front and back, made from the profile and ready to print at card size."""
+    account, employee, is_admin = _portal_person()
+    if account is None and employee is None and not is_admin:
+        return _portal_signed_out()
+    if employee is None:
+        return _no_profile_page()
+    flyby_id = (employee._flyby_id or "").strip()
+    bars, width = _code39(flyby_id) if flyby_id.isdigit() else ([], 0)
+    role = employee.role
+    start, today = employee._start_date, _local_today()
+    card = {
+        "designation": "Intern" if "intern" in role.lower() else "Staff",
+        "flybyId": f"{flyby_id[:4]} {flyby_id[4:]}" if len(flyby_id) == 8 else flyby_id,
+        "started": f"{start:%m/%d/%Y}" if start else None,
+        "issued": f"{today:%m/%d/%Y}",
+        "supervisor": _supervisor_for(account, employee), "supervisorEmail": SUPERVISOR_EMAIL,
+        "barcode": {"bars": bars, "width": width, "text": flyby_id},
+    }
+    return _render_portal("portal/card.html", account, employee, is_admin, active="card", card=card)
 
 
 def _week_states(employee):
-    """Each week's state for the week picker and the All weeks table: {week: {...}}."""
-    from model.timecard import week_dates
+    """
+    Each week's state for the week picker and the All weeks table: {week: {...}}.
+    Weeks run from Week 1 to this week (to Week 1 before the start date, and
+    Week 30 without one), and further if a later week already has hours.
+    """
+    from model.timecard import week_dates, week_for
     certified = {entry._week: entry for entry in employee.hours()}
     cards = Timecard.query.filter_by(_intern_id=employee.id).order_by(Timecard._updated_at).all()
     open_cards, reviewed = {}, {}
@@ -1387,8 +1445,13 @@ def _week_states(employee):
             open_cards[card._week] = card
         else:
             reviewed[card._week] = card
+    if employee._start_date:
+        last_week = week_for(employee._start_date, _local_today(), MAX_WEEK) or 1
+    else:
+        last_week = UNDATED_WEEKS
+    last_week = min(max([last_week, *certified, *open_cards, *reviewed]), MAX_WEEK)
     states = {}
-    for week in range(1, MAX_WEEK + 1):
+    for week in range(1, last_week + 1):
         dates = week_dates(employee._start_date, week)
         open_card, last, entry = open_cards.get(week), reviewed.get(week), certified.get(week)
         status = (open_card._status if open_card else (last._status if last else None))
@@ -1420,7 +1483,7 @@ def employee_timecard():
     except ValueError:
         week = 0
     states = _week_states(employee)
-    if not 1 <= week <= MAX_WEEK:
+    if week not in states:
         # This week if the start date is set, else the first week not done yet.
         week = current or next((w for w, st in states.items() if st["status"] not in ("approved", "pending")), 1)
     dates = week_dates(employee._start_date, week)
@@ -1443,9 +1506,10 @@ def employee_timecard():
         "startsOn": _local_date_of(dates[0]) if dates and dates[0] > today else None,
         "future": [bool(dates and day > today) for day in (dates or [None] * 7)],
         "todayIndex": next((index for index, day in enumerate(dates or []) if day == today), None),
+        "needsPhoto": not _has_photo(employee),
     }
     return _render_portal("portal/timecard.html", account, employee, is_admin, active="timecard", card=card,
-                          weeks=list(states.values()), current_week=current, max_week=MAX_WEEK, max_note=MAX_NOTE,
+                          weeks=list(states.values()), current_week=current, last_week=len(states), max_note=MAX_NOTE,
                           max_shifts=MAX_SHIFTS, start_date=_local_date_of(employee._start_date),
                           total=_hours_summary(employee)["total"])
 
@@ -1503,6 +1567,9 @@ def employee_save_timecard():
     action = body.get('action')
     if action not in ('save', 'submit'):
         return jsonify({'error': 'Request refused.'}), 400
+    if not _has_photo(employee):
+        return jsonify({'error': 'Upload your profile photo first. Your timecard unlocks once your photo is '
+                                 'on your profile.'}), 409
     note = (body.get('note') or '').strip()
     if len(note) > MAX_NOTE:
         return jsonify({'error': f'Keep the note under {MAX_NOTE} characters.'}), 400
@@ -1583,6 +1650,11 @@ def _photo_file(employee):
     path = os.path.realpath(os.path.join(app.instance_path, employee._photo_path or ""))
     root = os.path.realpath(os.path.join(app.instance_path, "interns"))
     return path if employee._photo_path and path.startswith(root + os.sep) and os.path.isfile(path) else None
+
+
+def _has_photo(employee):
+    """Whether they've uploaded a profile photo (required before they can fill out a timecard)."""
+    return _photo_file(employee) is not None
 
 
 def _send_photo(employee):

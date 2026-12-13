@@ -37,7 +37,8 @@ from model.base import iso, new_uuid, utcnow
 
 DEFAULT_ROLE = "Intern"
 ADMIN_ROLE = "Admin"
-MAX_WEEK = 30
+MAX_WEEK = 520             # the highest week number a timecard can have (about ten years from a start date)
+UNDATED_WEEKS = 30         # weeks offered on a timecard while there's no start date
 FLYBY_ID_DIGITS = 8
 
 
