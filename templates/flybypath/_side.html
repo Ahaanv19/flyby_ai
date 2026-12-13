@@ -1,0 +1,18 @@
+{# The log-in box and links beside the text on FlybyPath's inner pages. #}
+<aside class="side">
+  <div class="box">
+    <h2>Log in to FlybyPath</h2>
+    <p>Use your Flyby portal ID and password.</p>
+    <a class="gold" href="/sso/console">Log in</a>
+    <p class="note" style="margin:0">{% if help_email %}<a href="mailto:{{ help_email }}?subject=Forgot%20my%20Flyby%20portal%20ID%20or%20password">Forgot your portal ID or password?</a>{% else %}Forgot your portal ID or password? Ask your supervisor.{% endif %}</p>
+  </div>
+  <div class="box">
+    <h2>In FlybyPath</h2>
+    <ul>
+      {% if active != 'new' %}<li><a href="/new-employees">New employees</a></li>{% endif %}
+      {% if active != 'self' %}<li><a href="/self-service">Employee self-service</a></li>{% endif %}
+      {% if active != 'help' %}<li><a href="/help">Help</a></li>{% endif %}
+      <li><a href="/sso/password">Change your portal password</a></li>
+    </ul>
+  </div>
+</aside>

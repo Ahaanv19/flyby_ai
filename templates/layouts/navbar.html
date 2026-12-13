@@ -75,7 +75,9 @@
         </a>
 
         <div class="fly-nav-links">
-            <a href="{{ url_for('index') }}">Overview</a>
+            {% if current_user.is_authenticated and current_user.is_admin() %}
+                <a href="{{ url_for('index') }}">Overview</a>
+            {% endif %}
             {% if current_user.is_authenticated %}
                 <a href="{{ url_for('account') }}">Account</a>
             {% endif %}
@@ -84,8 +86,8 @@
                 <a href="{{ url_for('companies_console') }}">Companies{% if pending_portals %} <span class="fly-count">{{ pending_portals }}</span>{% endif %}</a>
                 <a href="{{ url_for('employees_console') }}"{% if pending_hours %} title="{{ pending_hours }} timecard{{ "" if pending_hours == 1 else "s" }} waiting for approval"{% endif %}>Employees{% if pending_hours %} <span class="fly-count">{{ pending_hours }}</span>{% endif %}</a>
                 <a href="/me">My profile</a>
+                <a href="{{ url_for('health') }}">Health</a>
             {% endif %}
-            <a href="{{ url_for('health') }}">Health</a>
         </div>
 
         <div class="fly-nav-right">

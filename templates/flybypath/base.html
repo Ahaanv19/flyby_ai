@@ -1,0 +1,156 @@
+<!doctype html>
+{#
+  FlybyPath: the public pages of api.flybyai.net (Home, New employees,
+  Self-service, Help), laid out like a university HR portal (UCPath-style):
+  links bar, masthead with the log-in button, navy menu, the page, navy footer.
+  Flyby's own name and logo. Log in opens the portal sign-in (/sso/console):
+  employees land on their company profile (/me), Flyby admins on the console.
+  Pages set `active` (home, new, self, help) and fill the `page` block.
+#}
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>{% block title %}FlybyPath{% endblock %} · Flyby AI</title>
+  <link rel="icon" type="image/png" href="/static/assets/flyby-icon.png">
+  <style>
+    :root {
+      --navy: #13213F; --navy-2: #1E3461; --blue: #1D4F91; --link: #1A5AA6; --ink: #222; --ink-2: #444;
+      --muted: #666; --line: #D6D9DE; --page: #fff; --soft: #F3F4F6; --gold: #F2B632; --gold-edge: #C98F0B;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; flex-direction: column; background: var(--page); color: var(--ink);
+      font: 15px/1.55 Arial, "Helvetica Neue", Helvetica, sans-serif;
+    }
+    a { color: var(--link); }
+    a:hover { color: #0E3F7A; }
+    a:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+    .wrap { width: min(1140px, 100%); margin: 0 auto; padding: 0 20px; }
+
+    /* links bar */
+    .utility { background: var(--soft); border-bottom: 1px solid var(--line); font-size: 13px; }
+    .utility .wrap { display: flex; justify-content: flex-end; gap: 18px; padding-top: 6px; padding-bottom: 6px; }
+    .utility a { color: var(--ink-2); text-decoration: none; }
+    .utility a:hover { text-decoration: underline; }
+
+    /* masthead */
+    .masthead .wrap { display: flex; align-items: center; gap: 16px; padding-top: 16px; padding-bottom: 16px; }
+    .brand { display: flex; align-items: center; gap: 14px; text-decoration: none; color: var(--navy); }
+    .brand img { height: 30px; width: auto; display: block; }
+    .brand .name { padding-left: 14px; border-left: 1px solid var(--line); line-height: 1.15; }
+    .brand .name b { display: block; font-size: 24px; letter-spacing: -.01em; }
+    .brand .name small { display: block; font-size: 12.5px; color: var(--muted); }
+    .masthead .spacer { flex: 1; }
+    .gold {
+      display: inline-block; padding: 9px 18px; font-weight: 700; font-size: 15px; text-decoration: none;
+      color: var(--navy); background: var(--gold); border: 1px solid var(--gold-edge); border-radius: 2px;
+    }
+    .gold:hover { color: var(--navy); background: #E6A71F; }
+
+    /* menu */
+    nav.menu { background: var(--navy); }
+    nav.menu .wrap { display: flex; overflow-x: auto; }
+    nav.menu a { padding: 12px 18px; color: #fff; font-size: 14.5px; font-weight: 700; text-decoration: none; white-space: nowrap;
+                 border-bottom: 3px solid transparent; }
+    nav.menu a:hover { background: var(--navy-2); color: #fff; }
+    nav.menu a[aria-current="page"] { border-bottom-color: var(--gold); }
+
+    /* inner pages: title strip, then the page beside a log-in box */
+    .titlebar { background: var(--blue); color: #fff; }
+    .titlebar .wrap { padding-top: 22px; padding-bottom: 22px; }
+    .crumbs { margin: 0 0 4px; font-size: 13px; color: #C9D6EC; }
+    .crumbs a { color: #fff; }
+    .titlebar h1 { margin: 0; font-size: 26px; }
+    .inner { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 40px; padding-top: 28px; padding-bottom: 40px; }
+    .content { max-width: 720px; }
+    .content h2 { margin: 26px 0 10px; padding-bottom: 6px; font-size: 19px; color: var(--navy); border-bottom: 2px solid var(--gold); }
+    .content h2:first-child { margin-top: 0; }
+    .content h3 { margin: 18px 0 4px; font-size: 16px; color: var(--navy); }
+    .content p, .content li { color: var(--ink-2); }
+    .content p { margin: 0 0 12px; }
+    .content ol, .content ul { margin: 0 0 14px; padding-left: 22px; }
+    .content li { margin-bottom: 8px; }
+    .content li b, .content dt { color: var(--ink); }
+    .content dl { margin: 0 0 14px; }
+    .content dl div { padding: 10px 0; border-bottom: 1px solid var(--line); }
+    .content dl div:first-child { padding-top: 0; }
+    .content dt { font-weight: 700; margin-bottom: 2px; }
+    .content dd { margin: 0; color: var(--ink-2); }
+    aside.side .box { border: 1px solid var(--line); border-top: 4px solid var(--gold); padding: 18px 20px; margin-bottom: 20px; }
+    aside.side h2 { margin: 0 0 6px; font-size: 17px; color: var(--navy); }
+    aside.side p { margin: 0 0 12px; font-size: 14px; color: var(--ink-2); }
+    aside.side .gold { display: block; text-align: center; margin-bottom: 10px; }
+    aside.side ul { margin: 0; padding-left: 18px; font-size: 14px; }
+    aside.side li { margin-bottom: 6px; }
+    .note { font-size: 13px !important; color: var(--muted) !important; }
+
+    /* footer */
+    footer.foot { margin-top: auto; background: var(--navy); color: #C9D2E3; font-size: 13px; }
+    footer.foot .wrap { padding-top: 18px; padding-bottom: 22px; }
+    footer.foot .links { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 0 0 10px; padding: 0; list-style: none; }
+    footer.foot a { color: #fff; }
+    footer.foot p { margin: 0 0 3px; }
+
+    @media (max-width: 900px) {
+      .inner { grid-template-columns: 1fr; gap: 10px; }
+    }
+    @media (max-width: 560px) {
+      nav.menu a { padding: 11px 9px; font-size: 13.5px; }
+      .masthead .gold { display: none; }
+      .brand .name small { display: none; }
+      .titlebar h1 { font-size: 22px; }
+    }
+    {% block style %}{% endblock %}
+  </style>
+</head>
+<body>
+  <div class="utility">
+    <div class="wrap">
+      <a href="/help">Help</a>
+      <a href="/sso/password">Change password</a>
+      {% if help_email %}<a href="mailto:{{ help_email }}?subject=FlybyPath">Contact</a>{% endif %}
+    </div>
+  </div>
+
+  <header class="masthead">
+    <div class="wrap">
+      <a class="brand" href="/">
+        <img src="/static/assets/flyby-logo.png?v=3" alt="Flyby">
+        <span class="name"><b>FlybyPath</b><small>Flyby AI employee portal</small></span>
+      </a>
+      <span class="spacer"></span>
+      <a class="gold" href="/sso/console">Log in to FlybyPath</a>
+    </div>
+  </header>
+
+  <nav class="menu" aria-label="FlybyPath">
+    <div class="wrap">
+      <a href="/"{% if active == 'home' %} aria-current="page"{% endif %}>Home</a>
+      <a href="/new-employees"{% if active == 'new' %} aria-current="page"{% endif %}>New employees</a>
+      <a href="/self-service"{% if active == 'self' %} aria-current="page"{% endif %}>Self-service</a>
+      <a href="/help"{% if active == 'help' %} aria-current="page"{% endif %}>Help</a>
+    </div>
+  </nav>
+
+  <main>
+    {% block page %}{% endblock %}
+  </main>
+
+  <footer class="foot">
+    <div class="wrap">
+      <ul class="links">
+        <li><a href="/">Home</a></li>
+        <li><a href="/new-employees">New employees</a></li>
+        <li><a href="/self-service">Self-service</a></li>
+        <li><a href="/help">Help</a></li>
+        <li><a href="/sso/console">Log in</a></li>
+        <li><a href="/sso/password">Change password</a></li>
+      </ul>
+      <p>FlybyPath is for Flyby AI employees and admins.</p>
+      <p>© {{ year }} Flyby AI. All rights reserved.</p>
+    </div>
+  </footer>
+</body>
+</html>

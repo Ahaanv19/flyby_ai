@@ -6,6 +6,7 @@ The backend runs on Flyby's own AWS server, in a Docker container behind nginx. 
 |---|---|
 | Website | https://flybyai.net |
 | Backend (API) | https://api.flybyai.net |
+| FlybyPath (employee portal front page) | https://api.flybyai.net: signed out, the FlybyPath page with **Sign in**; employees land on their company profile (`/me`), admins on the console overview |
 | Admin console | https://api.flybyai.net/sso/console |
 | Server terminal (Cockpit) | https://cockpit.flybyai.net/system/terminal (user `ubuntu`) |
 

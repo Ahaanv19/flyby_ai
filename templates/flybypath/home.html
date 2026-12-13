@@ -1,0 +1,86 @@
+{% extends "flybypath/base.html" %}
+{#
+  FlybyPath home: the banner with the log-in box, then three columns that
+  each lead to their own page (New employees, Self-service, Help).
+#}
+{% block title %}FlybyPath{% endblock %}
+{% block style %}
+    .banner { background: var(--blue); color: #fff; }
+    .banner .wrap { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 40px; align-items: center;
+                    padding-top: 34px; padding-bottom: 34px; }
+    .loginbox { background: #fff; color: var(--ink); padding: 22px 24px 20px; border-top: 4px solid var(--gold); }
+    .loginbox h1 { margin: 0 0 6px; font-size: 21px; color: var(--navy); }
+    .loginbox p { margin: 0 0 14px; font-size: 14px; color: var(--ink-2); }
+    .loginbox .gold { display: block; text-align: center; padding: 11px 18px; font-size: 16px; margin-bottom: 12px; }
+    .loginbox .small { margin: 0; font-size: 13px; }
+    .welcome h2 { margin: 0 0 8px; font-size: 26px; font-weight: 700; }
+    .welcome p { margin: 0; max-width: 46ch; font-size: 16px; color: #E3EAF5; }
+
+    .cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 34px; padding-top: 30px; padding-bottom: 38px; }
+    .cols h2 { margin: 0 0 12px; padding-bottom: 8px; font-size: 19px; border-bottom: 2px solid var(--gold); }
+    .cols h2 a { color: var(--navy); text-decoration: none; }
+    .cols h2 a:hover { text-decoration: underline; }
+    .cols p, .cols li { font-size: 14.5px; color: var(--ink-2); }
+    .cols p { margin: 0 0 10px; }
+    .cols ol, .cols ul { margin: 0 0 12px; padding-left: 20px; }
+    .cols li { margin-bottom: 7px; }
+    .cols li b { color: var(--ink); }
+    .more { font-size: 14px !important; font-weight: 700; }
+
+    @media (max-width: 900px) {
+      .banner .wrap { grid-template-columns: 1fr; gap: 22px; }
+      .welcome { order: -1; }
+      .cols { grid-template-columns: 1fr; gap: 26px; }
+    }
+    @media (max-width: 560px) { .welcome h2 { font-size: 22px; } }
+{% endblock %}
+
+{% block page %}
+  <section class="banner">
+    <div class="wrap">
+      <div class="loginbox">
+        <h1>Log in to FlybyPath</h1>
+        <p>Use your Flyby portal ID and password.</p>
+        <a class="gold" href="/sso/console">Log in</a>
+        <p class="small">{% if help_email %}<a href="mailto:{{ help_email }}?subject=Forgot%20my%20Flyby%20portal%20ID%20or%20password">Forgot your portal ID or password?</a>{% else %}Forgot your portal ID or password? Ask your supervisor.{% endif %}</p>
+      </div>
+      <div class="welcome">
+        <h2>Welcome to FlybyPath</h2>
+        <p>Your profile, timecard, time off, hours, goals and company policies at Flyby AI, in one place.</p>
+      </div>
+    </div>
+  </section>
+
+  <div class="wrap cols">
+    <section aria-labelledby="new-h">
+      <h2 id="new-h"><a href="/new-employees">New employees</a></h2>
+      <ol>
+        <li>Find the welcome email from Flyby. It has your 8&#8209;digit Flyby ID and a link to set up your login.</li>
+        <li>Open the link, enter your Flyby ID, and choose a portal ID and password.</li>
+        <li>Log in here and upload a profile photo. Your timecard opens once you have one.</li>
+      </ol>
+      <p class="more"><a href="/new-employees">Setting up your login</a></p>
+    </section>
+
+    <section aria-labelledby="ss-h">
+      <h2 id="ss-h"><a href="/self-service">Employee self-service</a></h2>
+      <ul>
+        <li><b>Profile:</b> your details and documents, mentor and supervisor</li>
+        <li><b>Timecard:</b> clock in and out, and submit each week for approval</li>
+        <li><b>Time off:</b> request days off and see what's approved</li>
+        <li><b>Hours, Goals, Policies</b> and your <b>ID card</b></li>
+      </ul>
+      <p class="more"><a href="/self-service">Everything in FlybyPath</a></p>
+    </section>
+
+    <section aria-labelledby="help-h">
+      <h2 id="help-h"><a href="/help">Get help</a></h2>
+      <ul>
+        <li>{% if help_email %}<a href="mailto:{{ help_email }}?subject=Forgot%20my%20Flyby%20portal%20ID%20or%20password">Forgot your portal ID or password?</a>{% else %}Forgot your portal ID or password? Ask your supervisor.{% endif %}</li>
+        <li><a href="/sso/password">Change your portal password</a></li>
+        <li>Questions about hours, time off or your documents: log in and use the <b>Help</b> tab.</li>
+      </ul>
+      <p class="more"><a href="/help">Help with FlybyPath</a></p>
+    </section>
+  </div>
+{% endblock %}

@@ -319,7 +319,52 @@ def page_not_found(e):
 
 @app.route('/')  # connects default URL to index() function
 def index():
-    """The console landing page: live service status and system totals."""
+    """
+    api.flybyai.net itself. Flyby admins signed in to the console: the console
+    overview (live service status and system totals). Employees signed in to
+    their company profile: straight to it. Everyone else: the FlybyPath front
+    page, whose Sign in button opens the portal sign-in.
+    """
+    if getattr(current_user, "is_authenticated", False) and current_user.is_admin():
+        return _console_overview()
+    from api.sso_portal import employee_session
+    _account, employee = employee_session()
+    if employee is not None:
+        return redirect('/me')
+    # Signed in to the portal earlier today (its cookie only goes to /sso): Log in opens straight through.
+    return _flybypath_page("flybypath/home.html", "home")
+
+
+def _flybypath_page(template, active):
+    """A public FlybyPath page (the front page and its New employees, Self-service and Help pages)."""
+    from api import sso_portal
+    from model.timecard import MAX_SHIFTS
+    response = app.make_response(render_template(
+        template, active=active, year=datetime.now().year, help_email=sso_portal._help_email(),
+        supervisor_email=SUPERVISOR_EMAIL, min_password=sso_portal.MIN_PASSWORD, claim_days=sso_portal.CLAIM_DAYS,
+        max_failures=sso_portal.MAX_FAILURES, lock_minutes=sso_portal.LOCK_MINUTES,
+        remember_hours=sso_portal.REMEMBER_HOURS, max_shifts=MAX_SHIFTS))
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.route('/new-employees')
+def flybypath_new_employees():
+    return _flybypath_page("flybypath/new_employees.html", "new")
+
+
+@app.route('/self-service')
+def flybypath_self_service():
+    return _flybypath_page("flybypath/self_service.html", "self")
+
+
+@app.route('/help')
+def flybypath_help():
+    return _flybypath_page("flybypath/help.html", "help")
+
+
+def _console_overview():
+    """The console landing page: live service status and system totals (admins only)."""
     from api.duffel_stays import LAST_STATUS
     from api import mailer
     email_status = dict(mailer.LAST_STATUS, configured=mailer.is_configured(),
@@ -1874,7 +1919,7 @@ def employee_logout():
     end_employee_session()
     if getattr(current_user, "is_authenticated", False):
         logout_user()
-    return forget(redirect('/sso/console'))
+    return forget(redirect('/'))
 
 
 # ---------------------------------------------------------------------------

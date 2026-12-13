@@ -1,0 +1,45 @@
+{% extends "flybypath/base.html" %}
+{% block title %}Help · FlybyPath{% endblock %}
+{% block page %}
+  <section class="titlebar">
+    <div class="wrap">
+      <p class="crumbs"><a href="/">Home</a> / Help</p>
+      <h1>Help</h1>
+    </div>
+  </section>
+
+  <div class="wrap inner">
+    <div class="content">
+      <h2>Logging in</h2>
+      <h3>I forgot my portal ID or password</h3>
+      <p>{% if help_email %}Email <a href="mailto:{{ help_email }}?subject=Forgot%20my%20Flyby%20portal%20ID%20or%20password">{{ help_email }}</a>
+         and we'll help you get back in.{% else %}Ask your supervisor to help you get back in.{% endif %}</p>
+      <h3>I want to change my password</h3>
+      <p>Use <a href="/sso/password">Change your portal password</a>. You'll need your current one.</p>
+      <h3>It says I've entered too many wrong passwords</h3>
+      <p>After {{ max_failures }} wrong passwords, your login pauses for {{ lock_minutes }} minutes. Wait, then
+         try again.</p>
+      <h3>My setup link doesn't work</h3>
+      <p>Setup links work for {{ claim_days }} days and only once, and only the newest email's link works. If yours has
+         expired, ask your supervisor to send a new one. If it says you're already set up, just
+         <a href="/sso/console">log in</a>.</p>
+      <h3>Staying signed in</h3>
+      <p>FlybyPath keeps you signed in on that browser for {{ remember_hours }} hours. On a shared computer, select
+         <b>Sign out</b> at the top of your profile when you're done.</p>
+      <h3>My Flyby Google account</h3>
+      <p>Your @flybyai.net Google account uses the same portal ID and password. Flyby emails you when it's ready.</p>
+
+      <h2>Questions about your work</h2>
+      <p>For questions about your hours, time off, documents or anything else, log in and use the <b>Help</b> tab on
+         your profile{% if supervisor_email %}, or email your supervisor at
+         <a href="mailto:{{ supervisor_email }}">{{ supervisor_email }}</a>{% endif %}.</p>
+
+      <h2>Flyby admins</h2>
+      <p>Admins log in the same way, with their portal ID and password, and land in the Flyby console.</p>
+
+      <p class="note">Flyby will never ask for your password by email. If a message does, don't reply; tell your
+         supervisor.</p>
+    </div>
+    {% include "flybypath/_side.html" %}
+  </div>
+{% endblock %}

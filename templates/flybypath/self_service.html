@@ -1,0 +1,45 @@
+{% extends "flybypath/base.html" %}
+{% block title %}Employee self-service · FlybyPath{% endblock %}
+{% block page %}
+  <section class="titlebar">
+    <div class="wrap">
+      <p class="crumbs"><a href="/">Home</a> / Self-service</p>
+      <h1>Employee self-service</h1>
+    </div>
+  </section>
+
+  <div class="wrap inner">
+    <div class="content">
+      <h2>What you can do in FlybyPath</h2>
+      <p>After you log in, these are the tabs across the top of your company profile.</p>
+      <dl>
+        <div><dt>Profile</dt>
+          <dd>Your name, role, Flyby ID and photo; your contact details and emergency contact; your mentor and
+              supervisor; your onboarding letter and any certification letters; and announcements from Flyby.</dd></div>
+        <div><dt>Timecard</dt>
+          <dd>Clock in and out for up to {{ max_shifts }} shifts a day, week by week from your start date. Save a draft,
+              submit the week for approval, or withdraw it while it's waiting. Approved weeks are certified and emailed
+              to you; a declined week comes back with the reason.</dd></div>
+        <div><dt>Time off</dt>
+          <dd>Request days off (vacation, sick, school, personal or other) with a note. You get an email when it's
+              decided, approved days show on your timecard, and you can cancel a request.</dd></div>
+        <div><dt>Hours</dt>
+          <dd>A chart and a list of every week you've worked, with a printable hours statement.</dd></div>
+        <div><dt>Goals</dt>
+          <dd>The learning goals set with you and where each one stands, plus your evaluations once they're shared with
+              you, ready to print or save as a PDF.</dd></div>
+        <div><dt>Policies</dt>
+          <dd>Company policies to read. Accept each one, unless it's covered by the onboarding letter you signed. When
+              a policy changes, you're asked to accept the new version.</dd></div>
+        <div><dt>Help</dt>
+          <dd>Ask a question about your hours, time off, documents or your login. The answer comes by email and shows on
+              this tab.</dd></div>
+        <div><dt>ID card</dt>
+          <dd>A printable Flyby staff ID, front and back, bank-card size, with a barcode of your Flyby ID.</dd></div>
+      </dl>
+      <p class="note">Only you can see your profile. Flyby admins can open it to help you, and every change they make
+         is recorded.</p>
+    </div>
+    {% include "flybypath/_side.html" %}
+  </div>
+{% endblock %}

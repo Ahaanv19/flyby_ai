@@ -1,0 +1,48 @@
+{% extends "flybypath/base.html" %}
+{% block title %}New employees · FlybyPath{% endblock %}
+{% block page %}
+  <section class="titlebar">
+    <div class="wrap">
+      <p class="crumbs"><a href="/">Home</a> / New employees</p>
+      <h1>New employees</h1>
+    </div>
+  </section>
+
+  <div class="wrap inner">
+    <div class="content">
+      <h2>Set up your FlybyPath login</h2>
+      <p>When you join, Flyby emails your personal address with the subject
+         <b>"Set up your Flyby AI portal login"</b>. It has your 8&#8209;digit Flyby ID (your employee number) and a
+         link to claim your login.</p>
+      <ol>
+        <li>Open the email and select <b>Claim my portal login</b>.</li>
+        <li>Enter your Flyby ID from the email.</li>
+        <li>Choose a <b>portal ID</b>: 4 to 32 letters and numbers. Dots, dashes and underscores are fine, and capitals
+            don't matter.</li>
+        <li>Choose a <b>password</b> of at least {{ min_password }} characters that isn't your portal ID. Keep both
+            private.</li>
+        <li>That's it: your company profile opens. Next time, select <b>Log in to FlybyPath</b> on this site.</li>
+      </ol>
+      <p class="note">The link works for {{ claim_days }} days and only once, and only the newest email's link works. If
+         yours has expired, ask your supervisor to send a new one. Flyby will never ask for your password by email.</p>
+
+      <h2>Your first visit</h2>
+      <p>Your profile has an onboarding checklist that ticks itself off as you go:</p>
+      <ul>
+        <li><b>Upload a profile photo.</b> It's required: your timecard opens once you have one, and it goes on your
+            ID card.</li>
+        <li><b>Add your phone number and mailing address</b>, and an <b>emergency contact</b>.</li>
+        <li><b>Read the company policies.</b> Some are covered by the onboarding letter you signed, so there's nothing
+            to accept.</li>
+        <li><b>Your Flyby Google account.</b> When your @flybyai.net account is ready, Flyby links it and emails you.
+            You sign in to Google with the same portal ID and password.</li>
+      </ul>
+
+      <h2>Logging your hours</h2>
+      <p>Your timecard runs in weeks from your start date. Clock in and out for each shift, then submit the week. One
+         of Flyby AI's executives reviews and certifies it, and you get an email once it's approved. See
+         <a href="/self-service">Employee self-service</a> for everything else in FlybyPath.</p>
+    </div>
+    {% include "flybypath/_side.html" %}
+  </div>
+{% endblock %}
