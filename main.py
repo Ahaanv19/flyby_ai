@@ -557,6 +557,8 @@ CERT_CONTACT = INTERN_REPLY_TO
 CERT_TIMEZONE = "America/Los_Angeles"     # dates on emails and letters are Flyby's local dates
 # Who's emailed when an employee submits a timecard for approval.
 HOURS_APPROVER_EMAIL = os.getenv("HOURS_APPROVER_EMAIL", INTERN_REPLY_TO)
+# What an admin's profile shows for Onboarding (admins have no onboarding letter to process).
+ADMIN_ONBOARDING_LABEL = os.getenv("ADMIN_ONBOARDING_LABEL", "Cofounder")
 # The supervisor named on every company profile and ID card (not on the supervisor's own).
 SUPERVISOR_NAME = os.getenv("SUPERVISOR_NAME", "Ahaan K Vaidyanathan")
 SUPERVISOR_EMAIL = os.getenv("SUPERVISOR_EMAIL", INTERN_REPLY_TO)
@@ -1297,13 +1299,44 @@ def employees_certificate_file(intern_id, certificate_id):
 # signed-in person's own Employees-page row, and nobody else's.
 # ---------------------------------------------------------------------------
 
+VIEW_AS_KEY = "flyby_view_as"   # an admin opened an employee's company profile ("Open profile" on the Employees page)
+VIEW_AS_HOURS = 2               # ...for at most this long, then they're back on their own profile
+
+
+def _view_as_target():
+    """
+    The employee whose company profile the signed-in admin opened, or None.
+    Only for the admin who opened it, only while they're still an admin, never
+    an admin row, and for VIEW_AS_HOURS at most. Nothing about the employee's
+    own login changes: this lives in the admin's session only.
+    """
+    import time
+    from flask import session
+    data = session.get(VIEW_AS_KEY)
+    if not isinstance(data, dict):
+        return None
+    employee = None
+    if (getattr(current_user, "is_authenticated", False) and current_user.is_admin()
+            and data.get("by") == current_user.uuid and time.time() - float(data.get("t") or 0) < VIEW_AS_HOURS * 3600):
+        employee = db.session.get(Intern, data.get("i")) if data.get("i") else None
+    if employee is None or employee.is_admin_row:
+        session.pop(VIEW_AS_KEY, None)
+        return None
+    return employee
+
+
 def _portal_person():
-    """(portal login, employee row, is_admin) for whoever is signed in to the company profile."""
+    """(portal login, employee row, is_admin) for whoever is signed in to the company profile.
+    An admin who opened an employee's profile gets that employee, exactly as they see it."""
     from api.sso_portal import employee_session
     account, employee = employee_session()
     if employee is not None:
         return account, employee, False
     if getattr(current_user, "is_authenticated", False) and current_user.is_admin():
+        target = _view_as_target()
+        if target is not None:
+            request.environ[VIEW_AS_KEY] = target.id     # this request only
+            return target.portal_account(), target, False
         account = SsoAccount.for_user(current_user.uuid)
         return account, (Intern.for_portal_account(account.id) if account else None), True
     return None, None, False
@@ -1333,10 +1366,16 @@ def _person_view(account, employee, is_admin):
             "isAdmin": is_admin, "portalId": account._portal_id if account else None}
 
 
+def _viewing_as(employee):
+    """Whether this request is an admin acting on this employee's profile."""
+    return employee is not None and request.environ.get(VIEW_AS_KEY) == employee.id
+
+
 def _render_portal(template, account, employee, is_admin, **context):
     from api.sso_portal import domain as sso_domain
+    viewing_as = {"viewer": current_user.name or current_user.uid} if _viewing_as(employee) else None
     page = render_template(template, person=_person_view(account, employee, is_admin), sso_domain=sso_domain(),
-                           **context)
+                           viewing_as=viewing_as, **context)
     return _profile_response(app.make_response(page))
 
 
@@ -1379,13 +1418,14 @@ def employee_profile():
         "email": employee._email, "googleEmail": account._google_email if account else None,
         "processedOn": _local_date(employee._email_sent_at) if employee.processed else None,
         "startedOn": _local_date_of(employee._start_date), "addedOn": _local_date(employee._created_at),
-        "hasLetter": bool(employee._letter_path),
+        "hasLetter": bool(employee._letter_path), "isAdminRow": employee.is_admin_row,
         "lastLogin": _local_date(account._last_login_at) if account and account._last_login_at else None,
         "currentWeek": week_for(employee._start_date, _local_today(), MAX_WEEK),
     }
     return _render_portal("portal/profile.html", account, employee, is_admin, active="profile", details=details,
                           hours=_hours_summary(employee), certificates=certificates,
-                          supervisor=_supervisor_for(account, employee), supervisor_email=SUPERVISOR_EMAIL)
+                          supervisor=_supervisor_for(account, employee), supervisor_email=SUPERVISOR_EMAIL,
+                          admin_onboarding=ADMIN_ONBOARDING_LABEL)
 
 
 # Code 39 (any barcode scanner reads it): nine bars and spaces per character, three of them wide.
@@ -1542,6 +1582,10 @@ def _portal_post_guard():
         return None, (jsonify({'error': 'Your sign-in ended. Sign in again.'}), 401)
     if not _same_origin():
         return None, (jsonify({'error': 'Request refused.'}), 403)
+    if _viewing_as(employee):
+        # An admin acting on an employee's profile: on the record, with who did it.
+        AuditLog.record(current_user.uuid, "employee_view_as_action", True, target_type="intern", target_id=employee.id,
+                        path=request.path, request_action=(request.get_json(silent=True) or {}).get('action') if request.is_json else None)
     return (account, employee, is_admin), None
 
 
@@ -1766,12 +1810,47 @@ def employee_certificate(certificate_id):
     return _send_private_pdf(certificate._file_path, _certificate_filename(employee))
 
 
+@app.route('/employees/<intern_id>/view-as', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_view_as(intern_id):
+    """Open an employee's company profile as them (their timecard, ID card, photo), from the admin's own
+    sign-in. Their login, password and sessions don't change; it's recorded and ends after VIEW_AS_HOURS."""
+    import time
+    from flask import session
+    if not _same_origin():
+        return jsonify({'error': 'Request refused.'}), 403
+    intern = _intern_or_404(intern_id)
+    if intern is None:
+        return jsonify({'error': 'No such employee.'}), 404
+    if intern.is_admin_row:
+        return jsonify({'error': "Admins' profiles can't be opened this way."}), 409
+    session[VIEW_AS_KEY] = {"i": intern.id, "by": current_user.uuid, "t": int(time.time())}
+    AuditLog.record(current_user.uuid, "employee_view_as", True, target_type="intern", target_id=intern.id)
+    return redirect('/me')
+
+
+@app.route('/me/view-as/stop', methods=['POST'])
+def employee_view_as_stop():
+    """Close the employee's profile and go back to the Employees page."""
+    from flask import session
+    if not _same_origin():
+        return jsonify({'error': 'Request refused.'}), 403
+    data = session.pop(VIEW_AS_KEY, None)
+    if isinstance(data, dict) and getattr(current_user, "is_authenticated", False):
+        AuditLog.record(current_user.uuid, "employee_view_as_end", True, target_type="intern", target_id=data.get("i"))
+    return redirect('/employees' if getattr(current_user, "is_authenticated", False) else '/sso/console')
+
+
 @app.route('/me/logout', methods=['POST'])
 def employee_logout():
     """Sign out of the company profile and the portal on this browser (admins: the console too)."""
+    from flask import session
     from api.sso_portal import end_employee_session, forget
     if not _same_origin():
         return jsonify({'error': 'Request refused.'}), 403
+    session.pop(VIEW_AS_KEY, None)
     end_employee_session()
     if getattr(current_user, "is_authenticated", False):
         logout_user()

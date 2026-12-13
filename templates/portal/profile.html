@@ -35,7 +35,7 @@
             <div><dt>Company</dt><dd>Flyby AI</dd></div>
             <div><dt>Flyby ID</dt><dd class="mono">{{ person.flybyId or '—' }}</dd></div>
             <div><dt>Start date</dt><dd>{{ details.startedOn or 'Not set yet' }}{% if not details.startedOn %}<span class="hint">Your admin sets this. Your timecard weeks count from it.</span>{% endif %}</dd></div>
-            <div><dt>Onboarding</dt><dd>{% if details.processedOn %}<span class="pill ok">Processed</span> {{ details.processedOn }}{% else %}<span class="pill wait">In progress</span>{% endif %}</dd></div>
+            <div><dt>Onboarding</dt><dd>{% if details.isAdminRow %}<span class="pill founder">{{ admin_onboarding }}</span>{% elif details.processedOn %}<span class="pill ok">Processed</span> {{ details.processedOn }}{% else %}<span class="pill wait">In progress</span>{% endif %}</dd></div>
           </dl>
         </div>
       </section>

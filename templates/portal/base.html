@@ -107,7 +107,13 @@
     .pill.bad, .pill.declined { color: var(--bad); background: var(--bad-bg); }
     .pill.draft { color: var(--draft); background: var(--draft-bg); }
     .pill.none { color: var(--muted); background: #EEF0F3; }
+    .pill.founder { color: #1E4FA8; background: #E3ECFB; }
 
+    .viewas { background: #FFF3D6; border-bottom: 1px solid #EBCB7A; color: #5C3B06; font-size: 14px; }
+    .viewas .wrap { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding-top: 9px; padding-bottom: 9px; }
+    .viewas form { margin: 0; }
+    .viewas span { flex: 1 1 480px; }
+    .viewas strong { color: #4A2F04; }
     .notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin: 0 0 16px;
               padding: 11px 14px; background: #FFF7E0; border: 1px solid #EBCB7A; border-radius: 4px; color: #5C3B06; font-size: 14px; }
     .notice strong { color: #4A2F04; }
@@ -141,16 +147,26 @@
       <img src="/static/assets/flyby-logo.png?v=3" alt="Flyby">
       <span class="where">Company profile</span>
       <span class="spacer"></span>
+      {% if not viewing_as %}
       {% if person.isAdmin %}<a class="btn quiet" href="/">Console</a>{% endif %}
       <form method="post" action="/me/logout"><button class="btn quiet" type="submit">Sign out</button></form>
+      {% endif %}
     </div>
   </header>
+  {% if viewing_as %}
+  <div class="viewas" role="status">
+    <div class="wrap">
+      <span><strong>You're viewing {{ person.name }}'s company profile</strong> as {{ viewing_as.viewer }} (admin). Anything you change here changes their account, and it's recorded. Their own login isn't affected.</span>
+      <form method="post" action="/me/view-as/stop"><button class="btn small" type="submit">Back to my account</button></form>
+    </div>
+  </div>
+  {% endif %}
   <nav class="pages" aria-label="Company profile">
     <div class="wrap">
       <a href="/me" {% if active == 'profile' %}aria-current="page"{% endif %}>Profile</a>
       <a href="/me/timecard" {% if active == 'timecard' %}aria-current="page"{% endif %}>Timecard</a>
       <a href="/me/card" {% if active == 'card' %}aria-current="page"{% endif %}>ID card</a>
-      <a class="end" href="/sso/password?back=%2Fsso%2Fconsole%3Fnext%3D%2Fme">Change password</a>
+      {% if not viewing_as %}<a class="end" href="/sso/password?back=%2Fsso%2Fconsole%3Fnext%3D%2Fme">Change password</a>{% endif %}
     </div>
   </nav>
 

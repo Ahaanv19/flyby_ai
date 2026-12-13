@@ -351,9 +351,14 @@
             </div>
           </td>
           <td style="text-align:right;">
-            {% if e.hasLetter %}
-            <button class="fly-act" data-id="{{ e.id }}" data-name="{{ e.name }}" data-email="{{ e.email }}" onclick="resendWelcome(this)">Resend welcome email</button>
-            {% endif %}
+            <div class="fly-stack" style="justify-items:end;">
+              <form method="post" action="{{ url_for('employees_view_as', intern_id=e.id) }}" style="margin:0;">
+                <button class="fly-act" type="submit" title="Open {{ e.name }}'s company profile as them">Open profile</button>
+              </form>
+              {% if e.hasLetter %}
+              <button class="fly-act" data-id="{{ e.id }}" data-name="{{ e.name }}" data-email="{{ e.email }}" onclick="resendWelcome(this)">Resend welcome email</button>
+              {% endif %}
+            </div>
           </td>
         </tr>
 {{ hours_row(e, 5) }}
