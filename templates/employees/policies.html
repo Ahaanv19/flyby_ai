@@ -28,6 +28,7 @@
       <label>For<select class="fly-field" name="audience">
         {% for value, label in audiences.items() %}<option value="{{ value }}">{{ label }}{% if value == 'interns' %} (admins don't get it){% endif %}</option>{% endfor %}
       </select></label>
+      <label class="check"><input type="checkbox" name="letter"> Interns with a signed onboarding letter on file don't need to accept it (it restates the letter)</label>
       <div class="actions">
         <label class="check"><input type="checkbox" name="email" checked> <span id="email-label">Email them to read it</span></label>
         <span style="flex:1"></span>
@@ -38,7 +39,7 @@
 
   {% for p in policies %}
   <section class="fly-panel fly-box" aria-labelledby="p-{{ p.id }}">
-    <h2 id="p-{{ p.id }}"><span>{{ p.title }} <span class="fly-dim">{{ p.audienceLabel }} · version {{ p.version }} · updated {{ p.updatedOn }}</span></span>
+    <h2 id="p-{{ p.id }}"><span>{{ p.title }} <span class="fly-dim">{{ p.audienceLabel }}{% if p.letterCovers %} · signed letter counts{% endif %} · version {{ p.version }} · updated {{ p.updatedOn }}</span></span>
       {% if p.active %}<span class="fly-tag ok">Posted</span>{% else %}<span class="fly-tag off">Taken down</span>{% endif %}</h2>
     <p class="fly-dim" style="margin:0 0 .4rem"><b class="fly-ok">{{ p.accepted|length }} of {{ p.people }}</b> accepted this version{% if p.accepted %}: {{ p.accepted|join(', ') }}{% endif %}.</p>
     {% if p.waiting and p.active %}<p class="fly-dim" style="margin:0 0 .6rem">Waiting on: {{ p.waiting|join(', ') }}</p>{% endif %}
@@ -49,6 +50,7 @@
         <label>For<select class="fly-field" name="audience">
           {% for value, label in audiences.items() %}<option value="{{ value }}"{% if value == p.audience %} selected{% endif %}>{{ label }}{% if value == 'interns' %} (admins don't get it){% endif %}</option>{% endfor %}
         </select></label>
+        <label class="check"><input type="checkbox" name="letter"{% if p.letterCovers %} checked{% endif %}> Interns with a signed onboarding letter on file don't need to accept it</label>
         <div class="actions">
           <label class="check"><input type="checkbox" name="email"> If the text changed, email them to accept it again</label>
           <span style="flex:1"></span>
@@ -87,14 +89,15 @@
     if (!confirm(`Post “${title}” for ${who} to accept${email ? ' and email them' : ''}?`)) return;
     const button = form.querySelector('button[type=submit]');
     button.disabled = true;
-    const data = await postJSON('/employees/policies', { title, body, email, audience });
+    const data = await postJSON('/employees/policies', { title, body, email, audience, letter: form.elements['letter'].checked });
     button.disabled = false;
     if (data) { notify(data.message); reloadSoon(1800); }
   });
   document.querySelectorAll('.policy-edit').forEach((form) => form.addEventListener('submit', async (event) => {
     event.preventDefault();
     const body = { action: 'edit', title: form.elements['title'].value, body: form.elements['body'].value,
-                   audience: form.elements['audience'].value, email: form.elements['email'].checked };
+                   audience: form.elements['audience'].value, letter: form.elements['letter'].checked,
+                   email: form.elements['email'].checked };
     if (!confirm('Save? If the text changed, they have to accept the new version.')) return;
     const data = await postJSON(`/employees/policies/${form.dataset.id}`, body);
     if (data) { notify(data.message); reloadSoon(1800); }

@@ -15,7 +15,7 @@
           <tr>
             <td><a href="/me/policies/{{ p.id }}">{{ p.title }}</a>{% if p.version > 1 %} <span class="muted small">version {{ p.version }}</span>{% endif %}</td>
             <td>{{ p.updatedOn }}</td>
-            <td>{% if p.accepted %}<span class="pill ok">Accepted</span> <span class="muted small">{{ p.acceptedOn }}</span>{% elif p.changed %}<span class="pill wait">Updated: accept again</span>{% else %}<span class="pill wait">To read and accept</span>{% endif %}</td>
+            <td>{% if p.letter %}<span class="pill ok">No need to accept</span> <span class="muted small">Signed onboarding letter</span>{% elif p.accepted %}<span class="pill ok">Accepted</span> <span class="muted small">{{ p.acceptedOn }}</span>{% elif p.changed %}<span class="pill wait">Updated: accept again</span>{% else %}<span class="pill wait">To read and accept</span>{% endif %}</td>
             <td class="num"><a class="btn {{ 'quiet ' if p.accepted }}small" href="/me/policies/{{ p.id }}">{{ 'Read' if p.accepted else 'Read and accept' }}</a></td>
           </tr>
           {% endfor %}

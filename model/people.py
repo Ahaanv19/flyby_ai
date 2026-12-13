@@ -26,7 +26,9 @@ Employees list, and who's read each.
 ``policies`` / ``policy_acks``: company policies and who accepted which
 version. Editing a policy's text makes a new version that everyone accepts again.
 A policy is for everyone on the list, or for interns only (every row that
-isn't an admin's), so cofounders aren't asked to accept internship terms.
+isn't an admin's), so cofounders aren't asked to accept internship terms. A
+policy can also count as accepted for anyone whose signed onboarding letter is
+on file (it restates the letter), so they don't have to accept it again.
 """
 
 import json
@@ -226,6 +228,7 @@ class Policy(db.Model):
     _version = db.Column(db.Integer, nullable=False, default=1)
     _active = db.Column(db.Boolean, nullable=False, default=True)
     _audience = db.Column(db.String(16), nullable=False, default="everyone", server_default="everyone")
+    _letter_covers = db.Column(db.Boolean, nullable=False, default=False, server_default="0")
     _created_by = db.Column(db.String(36), nullable=True)
     _created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
     _updated_at = db.Column(db.DateTime, default=utcnow, nullable=False)
@@ -241,6 +244,10 @@ class Policy(db.Model):
     def applies_to(self, intern):
         """Is this policy for this person? Interns-only policies skip admins' rows."""
         return self.audience != "interns" or not intern.is_admin_row
+
+    def covered_by_letter(self, intern):
+        """Counts as accepted: this policy says a signed onboarding letter is enough, and theirs is on file."""
+        return bool(self._letter_covers) and not intern.is_admin_row and bool(intern._letter_path)
 
     @staticmethod
     def active():
@@ -273,9 +280,11 @@ def accepted_versions(intern_id):
 
 
 def policies_due(intern):
-    """Active policies for this person whose current version they haven't accepted."""
+    """Active policies for this person whose current version they haven't accepted (or that their signed
+    onboarding letter doesn't already cover)."""
     accepted = accepted_versions(intern.id)
-    return [policy for policy in Policy.active_for(intern) if accepted.get(policy.id, 0) < policy._version]
+    return [policy for policy in Policy.active_for(intern)
+            if accepted.get(policy.id, 0) < policy._version and not policy.covered_by_letter(intern)]
 
 
 def unread_announcements(intern_id):
@@ -316,7 +325,8 @@ def text_blocks(text):
 
 def ensurePeopleColumns():
     """Add columns these tables gained after they were first made (create_all never adds a column)."""
-    added = {"policies": {"_audience": "VARCHAR(16) NOT NULL DEFAULT 'everyone'"}}
+    added = {"policies": {"_audience": "VARCHAR(16) NOT NULL DEFAULT 'everyone'",
+                          "_letter_covers": "BOOLEAN NOT NULL DEFAULT 0"}}
     inspector = inspect(db.engine)
     tables = set(inspector.get_table_names())
     for table, columns in added.items():

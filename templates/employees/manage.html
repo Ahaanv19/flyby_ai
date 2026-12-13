@@ -70,7 +70,7 @@
         {% if policies %}
         <ul class="fly-items">
           {% for p in policies %}<li><div class="top"><span>{{ p.title }}{% if p.version > 1 %} <span class="fly-dim">v{{ p.version }}</span>{% endif %}</span>
-            {% if p.accepted %}<span class="fly-tag ok">Accepted {{ p.acceptedOn }}</span>{% else %}<span class="fly-tag">Not accepted yet</span>{% endif %}</div></li>{% endfor %}
+            {% if p.letter %}<span class="fly-tag ok">Signed letter</span>{% elif p.accepted %}<span class="fly-tag ok">Accepted {{ p.acceptedOn }}</span>{% else %}<span class="fly-tag">Not accepted yet</span>{% endif %}</div></li>{% endfor %}
         </ul>
         {% else %}<p class="fly-empty">No policies posted.</p>{% endif %}
       </section>

@@ -2407,9 +2407,11 @@ def _policy_views(employee):
     views = []
     for policy in Policy.active_for(employee):
         current = accepted.get(policy.id, 0) >= policy._version
-        views.append({"id": policy.id, "title": policy._title, "version": policy._version, "accepted": current,
+        letter = not current and policy.covered_by_letter(employee)
+        views.append({"id": policy.id, "title": policy._title, "version": policy._version,
+                      "accepted": current or letter, "letter": letter,
                       "acceptedOn": _local_date(acked_at[(policy.id, policy._version)]) if current else None,
-                      "changed": 0 < accepted.get(policy.id, 0) < policy._version,
+                      "changed": not letter and 0 < accepted.get(policy.id, 0) < policy._version,
                       "updatedOn": _local_date(policy._updated_at)})
     return views
 
@@ -2452,6 +2454,8 @@ def employee_accept_policy(policy_id):
     policy = db.session.get(Policy, policy_id)
     if policy is None or not policy._active or not policy.applies_to(employee):
         return jsonify({'error': 'That policy isn\'t posted any more.'}), 404
+    if policy.covered_by_letter(employee):
+        return jsonify({'message': 'No need to accept this one: you signed your onboarding letter.'}), 200
     if str(body.get("version")) != str(policy._version):
         return jsonify({'error': 'This policy was updated while you had it open. Reload the page, read the new '
                                  'version and accept it again.'}), 409
@@ -2564,6 +2568,7 @@ def employees_manage(intern_id):
     acked_at = {(ack._policy_id, ack._version): ack._acked_at
                 for ack in PolicyAck.query.filter_by(_intern_id=intern.id).all()}
     policies = [{"title": policy._title, "version": policy._version,
+                 "letter": accepted.get(policy.id, 0) < policy._version and policy.covered_by_letter(intern),
                  "accepted": accepted.get(policy.id, 0) >= policy._version,
                  "acceptedOn": (_local_date(acked_at[(policy.id, policy._version)])
                                 if accepted.get(policy.id, 0) >= policy._version else None)}
@@ -3049,11 +3054,14 @@ def employees_policies():
     for policy in Policy.query.order_by(Policy._active.desc(), Policy._created_at).all():
         current = {ack._intern_id for ack in acks if ack._policy_id == policy.id and ack._version == policy._version}
         audience = [row for row in people if policy.applies_to(row)]
+        letter = {row.id for row in audience if row.id not in current and policy.covered_by_letter(row)}
         items.append({"id": policy.id, "title": policy._title, "body": policy._body, "version": policy._version,
                       "active": policy._active, "updatedOn": _local_date(policy._updated_at),
                       "audience": policy.audience, "audienceLabel": policy.audience_label, "people": len(audience),
-                      "accepted": [row._name for row in audience if row.id in current],
-                      "waiting": [row._name for row in audience if row.id not in current]})
+                      "letterCovers": bool(policy._letter_covers),
+                      "accepted": [row._name + (" (signed letter)" if row.id in letter else "") for row in audience
+                                   if row.id in current or row.id in letter],
+                      "waiting": [row._name for row in audience if row.id not in current and row.id not in letter]})
     others = _everyone_but_me()
     return _people_admin_page("employees/policies.html", policies=items, audiences=POLICY_AUDIENCES,
                               recipients={"everyone": len(others),
@@ -3076,7 +3084,7 @@ def _email_policy(policy, updated):
     from api.email_templates import policy_posted
     sent = failed = 0
     for row in _everyone_but_me():
-        if not policy.applies_to(row):
+        if not policy.applies_to(row) or policy.covered_by_letter(row):
             continue
         ok, _problem = _send_people_email(row._email, policy_posted(row._name, policy._title,
                                                                     _site(f"/me/policies/{policy.id}"), updated=updated),
@@ -3100,12 +3108,14 @@ def employees_add_policy():
     except _Invalid as problem:
         return jsonify({'error': str(problem)}), 400
     policy = Policy(_title=title, _body=text, _version=1, _active=True, _audience=audience,
-                    _created_by=current_user.uuid)
+                    _letter_covers=body.get("letter") is True, _created_by=current_user.uuid)
     db.session.add(policy)
     db.session.commit()
     AuditLog.record(current_user.uuid, "policy_posted", True, target_type="policy", target_id=policy.id,
-                    audience=audience)
+                    audience=audience, letter_covers=policy._letter_covers)
     message = f'Policy posted. {_for_whom(audience)} on their profile to read and accept.'
+    if policy._letter_covers:
+        message += ' Anyone with a signed onboarding letter on file counts as accepted.'
     if body.get("email") is True:
         sent, failed = _email_policy(policy, updated=False)
         message += f' Emailed {sent} {"person" if sent == 1 else "people"}' + (f', {failed} didn\'t send.' if failed else '.')
@@ -3141,24 +3151,30 @@ def employees_update_policy(policy_id):
         audience = _policy_audience(body, policy.audience)
     except _Invalid as problem:
         return jsonify({'error': str(problem)}), 400
+    letter = body.get("letter", bool(policy._letter_covers)) is True
     changed_text = text != policy._body
     changed_audience = audience != policy.audience
-    if not changed_text and not changed_audience and title == policy._title:
+    changed_letter = letter != bool(policy._letter_covers)
+    if not changed_text and not changed_audience and not changed_letter and title == policy._title:
         return jsonify({'message': 'No changes to save.'}), 200
     policy._title = title
     policy._audience = audience
+    policy._letter_covers = letter
     if changed_text:
         policy._body = text
         policy._version += 1
     policy._updated_at = utcnow()
     db.session.commit()
     AuditLog.record(current_user.uuid, "policy_updated", True, target_type="policy", target_id=policy.id,
-                    version=policy._version, audience=audience)
+                    version=policy._version, audience=audience, letter_covers=letter)
     if changed_text:
         message = (f'Saved as version {policy._version}. '
                    f'{"Everyone accepts" if audience == "everyone" else "Interns accept"} it again.')
     elif changed_audience:
         message = f'Saved. {_for_whom(audience)} now. Acceptances still count (the text didn\'t change).'
+    elif changed_letter:
+        message = ('Saved. Anyone with a signed onboarding letter on file counts as accepted.' if letter
+                   else 'Saved. People with a signed letter now accept it themselves.')
     else:
         message = 'Title updated. Acceptances still count (the text didn\'t change).'
     if changed_text and body.get("email") is True:
