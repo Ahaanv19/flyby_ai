@@ -1,0 +1,76 @@
+{# Styles shared by the console's employee pages (record, requests, announcements, policies). #}
+<style>
+  .fly-head { display: flex; align-items: flex-end; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.1rem; }
+  .fly-head h1 { font-size: 1.7rem; font-weight: 800; letter-spacing: -.02em; margin: 0 0 .25rem; }
+  .fly-head p { color: var(--fly-muted); margin: 0; font-size: .92rem; max-width: 70ch; }
+  .fly-subnav { display: flex; flex-wrap: wrap; gap: .35rem; margin: 0 0 1.4rem; padding-bottom: .9rem; border-bottom: 1px solid var(--fly-border); }
+  .fly-subnav a { padding: .4rem .8rem; border-radius: 7px; font-size: .86rem; font-weight: 700; color: var(--fly-muted); text-decoration: none; }
+  .fly-subnav a:hover { color: var(--fly-text); background: rgba(255, 255, 255, .05); }
+  .fly-subnav a[aria-current="page"] { color: var(--fly-text); background: rgba(255, 255, 255, .08); }
+  .fly-subnav .n { display: inline-block; min-width: 1.2rem; margin-left: .3rem; padding: 0 .3rem; border-radius: 6px; font-size: .72rem;
+                   text-align: center; color: #0b1220; background: #fbbf24; }
+  .fly-box { padding: 1.1rem 1.2rem; }
+  .fly-box + .fly-box, .fly-panel + .fly-panel { margin-top: 1rem; }
+  .fly-box h2 { display: flex; align-items: center; justify-content: space-between; gap: .8rem; font-size: 1rem; font-weight: 800; margin: 0 0 .8rem; }
+  .fly-box h2 .fly-dim { font-weight: 600; }
+  .fly-dim { color: var(--fly-muted); font-size: .84rem; }
+  .fly-ok { color: #86efac; font-weight: 700; }
+  .fly-wait { color: #fcd34d; font-weight: 700; }
+  .fly-bad { color: #fecaca; font-weight: 700; }
+  .fly-grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; align-items: start; }
+  .fly-grid2 > .fly-panel + .fly-panel { margin-top: 0; }
+  @media (max-width: 980px) { .fly-grid2 { grid-template-columns: minmax(0, 1fr); } .fly-grid2 > .fly-panel + .fly-panel { margin-top: 1rem; } }
+
+  .fly-act { padding: .48rem .85rem; border-radius: 8px; cursor: pointer; font-family: inherit; font-size: .84rem; font-weight: 700;
+             white-space: nowrap; color: var(--fly-text); background: rgba(255, 255, 255, .05); border: 1px solid var(--fly-border);
+             text-decoration: none; display: inline-block; }
+  .fly-act:hover { background: rgba(255, 255, 255, .1); border-color: var(--fly-border-strong); }
+  .fly-act.primary { background: var(--fly-cta); border-color: var(--fly-cta); color: #fff; }
+  .fly-act.primary:hover { filter: brightness(1.08); }
+  .fly-act.small { padding: .3rem .6rem; font-size: .78rem; }
+  .fly-act.approve { background: rgba(34, 197, 94, .16); border-color: rgba(34, 197, 94, .45); color: #bbf7d0; }
+  .fly-act.danger:hover { border-color: rgba(248, 113, 113, .5); color: #fecaca; }
+  .fly-act:disabled { opacity: .45; cursor: not-allowed; }
+  .fly-act:focus-visible, .fly-field:focus { outline: 2px solid var(--fly-cta); outline-offset: 1px; }
+
+  .fly-form { display: grid; gap: .8rem; }
+  .fly-form .row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; }
+  .fly-form label { display: grid; gap: .3rem; font-size: .8rem; font-weight: 700; color: var(--fly-muted); }
+  .fly-form .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; }
+  .fly-form .check { display: flex; align-items: center; gap: .5rem; font-weight: 600; color: var(--fly-text); }
+  .fly-field { width: 100%; box-sizing: border-box; padding: .5rem .65rem; border-radius: 8px; font: inherit; font-size: .9rem; color: var(--fly-text);
+               background: rgba(255, 255, 255, .04); border: 1px solid var(--fly-border); }
+  textarea.fly-field { min-height: 6rem; resize: vertical; line-height: 1.45; }
+  select.fly-field option { color: #0f172a; }
+  input[type=date].fly-field { color-scheme: dark; }
+  @media (max-width: 700px) { .fly-form .row { grid-template-columns: minmax(0, 1fr); } }
+
+  .fly-facts { display: grid; margin: 0; }
+  .fly-facts > div { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: .8rem; padding: .55rem 0; border-top: 1px solid var(--fly-border); font-size: .9rem; }
+  .fly-facts > div:first-child { border-top: 0; }
+  .fly-facts dt { color: var(--fly-muted); }
+  .fly-facts dd { margin: 0; overflow-wrap: anywhere; }
+
+  .fly-items { list-style: none; margin: 0; padding: 0; }
+  .fly-items > li { padding: .8rem 0; border-top: 1px solid var(--fly-border); }
+  .fly-items > li:first-child { border-top: 0; padding-top: .2rem; }
+  .fly-items .top { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .7rem; }
+  .fly-items .t { font-weight: 700; }
+  .fly-items .msg { margin: .45rem 0 0; font-size: .88rem; color: #dbe7fb; }
+  .fly-items .msg p { margin: 0 0 .4rem; }
+  .fly-items .ops { display: flex; flex-wrap: wrap; align-items: center; gap: .45rem; margin-top: .6rem; }
+  .fly-items .reply { margin-top: .55rem; padding: .55rem .7rem; border-radius: 8px; background: rgba(34, 197, 94, .07); border: 1px solid rgba(34, 197, 94, .25); font-size: .88rem; }
+  .fly-items .reply p { margin: 0 0 .35rem; }
+  .fly-empty { color: var(--fly-muted); font-size: .9rem; margin: .2rem 0; }
+  .fly-tag { font-size: .7rem; font-weight: 800; padding: .1rem .45rem; border-radius: 6px; color: #0b1220; background: #fbbf24; }
+  .fly-tag.ok { background: #86efac; }
+  .fly-tag.off { color: var(--fly-muted); background: rgba(148, 163, 184, .16); }
+  .fly-tag.bad { background: #fca5a5; }
+
+  #fly-toast { position: fixed; bottom: 1.4rem; left: 50%; transform: translateX(-50%) translateY(1.5rem); padding: .8rem 1.2rem; border-radius: 12px;
+               max-width: min(92vw, 600px); font-size: .89rem; font-weight: 700; color: var(--fly-text); background: rgba(17, 26, 46, .96);
+               border: 1px solid var(--fly-border-strong); opacity: 0; pointer-events: none; transition: opacity .2s ease, transform .2s ease; z-index: 100; }
+  #fly-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  #fly-toast.err { border-color: rgba(248, 113, 113, .5); color: #fecaca; }
+  @media (prefers-reduced-motion: reduce) { #fly-toast { transition: none; } }
+</style>

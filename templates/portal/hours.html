@@ -1,0 +1,71 @@
+{% extends "portal/base.html" %}
+{% block title %}Hours{% endblock %}
+{% block style %}
+    .totals { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 0 0 16px; padding: 0; }
+    .totals div { display: grid; }
+    .totals dt { font-size: 13px; color: var(--muted); }
+    .totals dd { margin: 0; font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .chart { padding: 12px 16px 8px; }
+    .chart svg { display: block; width: 100%; height: auto; }
+    .chart .grid { stroke: #E7EBF0; stroke-width: 1; }
+    .chart .axis { stroke: #B7C0CD; stroke-width: 1; }
+    .chart text { font: 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; fill: var(--muted); font-variant-numeric: tabular-nums; }
+    .chart rect.approved { fill: var(--cta); }
+    .chart rect.waiting { fill: #F3C969; }
+    .legend { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 6px 0 2px; font-size: 13px; color: var(--muted); }
+    .legend i { display: inline-block; width: 11px; height: 11px; margin-right: 6px; border-radius: 2px; vertical-align: -1px; }
+    .card h2 .tools { display: flex; gap: 8px; }
+{% endblock %}
+{% block main %}
+  <h1>Hours</h1>
+  <p class="lede">Every week on your timecard. Approved weeks are certified. Print a statement of them any time; for
+     a signed certification letter, ask your supervisor.</p>
+
+  <dl class="totals">
+    <div><dt>Approved total</dt><dd>{{ summary.total }} hours</dd></div>
+    <div><dt>Weeks approved</dt><dd>{{ summary.weeksApproved }}</dd></div>
+    <div><dt>Waiting for approval</dt><dd>{{ summary.waiting }}</dd></div>
+    {% if start_date %}<div><dt>Start date</dt><dd style="font-size:15px;font-weight:600">{{ start_date }}</dd></div>{% endif %}
+  </dl>
+
+  <section class="card" aria-labelledby="chart-h">
+    <h2 id="chart-h">Hours by week <span class="tools"><a class="btn quiet small" href="/me/hours/statement">Hours statement</a><a class="btn small" href="/me/timecard">Open my timecard</a></span></h2>
+    {% if chart %}
+    <div class="chart">
+      <svg viewBox="0 0 {{ chart.width }} {{ chart.height }}" role="img" aria-label="Hours by week, weeks {{ chart.first }} to {{ chart.last }}">
+        {% for t in chart.ticks %}
+        <line class="{{ 'axis' if t.value == 0 else 'grid' }}" x1="{{ chart.left }}" x2="{{ chart.right }}" y1="{{ t.y }}" y2="{{ t.y }}"></line>
+        <text x="{{ chart.left - 8 }}" y="{{ t.y + 4 }}" text-anchor="end">{{ t.value }}</text>
+        {% endfor %}
+        {% for b in chart.bars %}
+        {% if b.kind %}<rect class="{{ b.kind }}" x="{{ b.x }}" y="{{ b.y }}" width="{{ b.w }}" height="{{ b.h }}" rx="1.5"><title>Week {{ b.week }}{% if b.range %} ({{ b.range }}){% endif %}: {{ b.value }} hours{{ ' waiting for approval' if b.kind == 'waiting' }}</title></rect>{% endif %}
+        {% if b.label %}<text x="{{ b.cx }}" y="{{ chart.base + 17 }}" text-anchor="middle">{{ b.week }}</text>{% endif %}
+        {% endfor %}
+      </svg>
+      <div class="legend"><span><i style="background:var(--cta)"></i>Approved</span><span><i style="background:#F3C969"></i>Waiting for approval</span><span>Numbers under the bars are week numbers.{% if chart.trimmed %} Showing the last 52 weeks.{% endif %}</span></div>
+    </div>
+    {% else %}
+    <div class="in"><p class="empty">No hours yet. Weeks show here once you submit your timecard.</p></div>
+    {% endif %}
+  </section>
+
+  <section class="card" aria-labelledby="weeks-h">
+    <h2 id="weeks-h">Every week</h2>
+    <div class="in scroll">
+      <table class="list">
+        <thead><tr><th>Week</th><th>Dates</th><th>Status</th><th class="num">Submitted</th><th class="num">Approved</th></tr></thead>
+        <tbody>
+          {% for w in weeks %}
+          <tr>
+            <td><a href="/me/timecard?week={{ w.week }}">Week {{ w.week }}</a></td>
+            <td>{{ w.range or '—' }}</td>
+            <td>{% if w.status == 'approved' %}<span class="pill ok">Approved</span>{% elif w.status == 'pending' %}<span class="pill wait">Waiting</span>{% elif w.status == 'declined' %}<span class="pill bad">Not approved</span>{% elif w.status == 'draft' %}<span class="pill draft">Draft</span>{% else %}<span class="muted">Not started</span>{% endif %}</td>
+            <td class="num">{{ w.hours or '—' }}</td>
+            <td class="num">{{ w.certified or '—' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+{% endblock %}

@@ -1,0 +1,103 @@
+{% extends "layouts/base.html" %}
+{% set project = "Employees" %}
+{#
+  Write or edit an evaluation (Flyby admins only). It's saved as a draft that
+  only admins see, until "Share" puts it on the person's profile and emails them.
+#}
+{% block style %}
+{% include "employees/_style.html" %}
+<style>
+  .rate-table { width: 100%; border-collapse: collapse; font-size: .88rem; }
+  .rate-table th, .rate-table td { padding: .5rem .4rem; border-bottom: 1px solid var(--fly-border); text-align: center; }
+  .rate-table th:first-child, .rate-table td:first-child { text-align: left; }
+  .rate-table thead th { font-size: .74rem; color: var(--fly-muted); font-weight: 700; }
+  .rate-table input { width: 1rem; height: 1rem; }
+  .goals-ref { margin: 0; padding-left: 1.1rem; font-size: .86rem; color: #dbe7fb; }
+</style>
+{% endblock %}
+
+{% block body %}
+<div class="fly-wrap">
+  <div class="fly-head">
+    <div>
+      <h1>{{ 'Edit evaluation' if evaluation else 'New evaluation' }}</h1>
+      <p>For {{ e.name }} ({{ e.role }}). {% if evaluation and evaluation.sharedOn %}Shared {{ evaluation.sharedOn }}: changes show on their profile as soon as you save.{% else %}Saved as a draft that only admins see. Share it from their record when it's ready.{% endif %}</p>
+    </div>
+  </div>
+{% set section = 'list' %}
+{% include "employees/_subnav.html" %}
+
+  <form class="fly-form" id="ev-form" data-id="{{ e.id }}" data-ev="{{ evaluation.id if evaluation else '' }}">
+    <section class="fly-panel fly-box">
+      <div class="row">
+        <label>Kind
+          <select class="fly-field" name="kind">
+            {% for key, label in kinds.items() %}<option value="{{ key }}" {% if evaluation and evaluation.kind == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select></label>
+        <label>Period (optional)<input class="fly-field" name="period" maxlength="80" placeholder="For example: Jan 25 – Mar 7, 2027" value="{{ evaluation.period if evaluation else '' }}"></label>
+      </div>
+    </section>
+
+    <section class="fly-panel fly-box" aria-labelledby="rate-h">
+      <h2 id="rate-h">Ratings <span class="fly-dim">optional, 1 to 5</span></h2>
+      <div style="overflow-x:auto">
+      <table class="rate-table">
+        <thead><tr><th>Area</th>{% for n in range(1, 6) %}<th title="{{ rating_labels[n] }}">{{ n }}<br>{{ rating_labels[n] }}</th>{% endfor %}<th>Not rated</th></tr></thead>
+        <tbody>
+          {% for key, area in areas %}
+          {% set current = (evaluation.ratings | selectattr('key', 'equalto', key) | first).value if evaluation else None %}
+          <tr><td>{{ area }}</td>
+            {% for n in range(1, 6) %}<td><input type="radio" name="rate-{{ key }}" value="{{ n }}" aria-label="{{ area }}: {{ n }}, {{ rating_labels[n] }}" {% if current == n %}checked{% endif %}></td>{% endfor %}
+            <td><input type="radio" name="rate-{{ key }}" value="" aria-label="{{ area }}: not rated" {% if not current %}checked{% endif %}></td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      </div>
+    </section>
+
+    <section class="fly-panel fly-box">
+      {% if goals %}
+      <p class="fly-dim" style="margin:0 0 .4rem">Their goals, for reference:</p>
+      <ul class="goals-ref">{% for g in goals %}<li>{{ g.title }} · {{ g.statusLabel }}</li>{% endfor %}</ul>
+      <div style="height:.9rem"></div>
+      {% endif %}
+      <label>Strengths<textarea class="fly-field" name="strengths" maxlength="5000" rows="5">{{ evaluation.raw.strengths if evaluation else '' }}</textarea></label>
+      <div style="height:.8rem"></div>
+      <label>Areas to grow<textarea class="fly-field" name="growth" maxlength="5000" rows="5">{{ evaluation.raw.growth if evaluation else '' }}</textarea></label>
+      <div style="height:.8rem"></div>
+      <label>Comments<textarea class="fly-field" name="comments" maxlength="5000" rows="5">{{ evaluation.raw.comments if evaluation else '' }}</textarea></label>
+    </section>
+
+    <div class="actions" style="margin-top:1rem">
+      <button class="fly-act primary" type="submit">{{ 'Save' if evaluation and evaluation.sharedOn else 'Save draft' }}</button>
+      {% if evaluation %}<a class="fly-act" href="{{ url_for('employees_preview_evaluation', intern_id=e.id, evaluation_id=evaluation.id) }}" target="_blank" rel="noopener">Preview</a>{% endif %}
+      <a class="fly-act" href="{{ url_for('employees_manage', intern_id=e.id) }}">Back to {{ e.name.split()[0] }}'s record</a>
+    </div>
+  </form>
+</div>
+
+{% include "employees/_script.html" %}
+<script>
+  const evForm = document.getElementById('ev-form');
+  const areaKeys = {{ areas | map('first') | list | tojson }};
+  evForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const ratings = {};
+    areaKeys.forEach((key) => {
+      const picked = evForm.querySelector(`input[name="rate-${key}"]:checked`);
+      if (picked && picked.value) ratings[key] = Number(picked.value);
+    });
+    const body = { kind: evForm.elements['kind'].value, period: evForm.elements['period'].value, ratings,
+                   strengths: evForm.elements['strengths'].value, growth: evForm.elements['growth'].value,
+                   comments: evForm.elements['comments'].value };
+    const { id, ev } = evForm.dataset;
+    const button = evForm.querySelector('button[type=submit]');
+    button.disabled = true;
+    const data = await postJSON(ev ? `/employees/${id}/evaluations/${ev}` : `/employees/${id}/evaluations`, body);
+    button.disabled = false;
+    if (!data) return;
+    notify(data.message);
+    setTimeout(() => { window.location.href = `/employees/${id}/manage`; }, 1300);
+  });
+</script>
+{% endblock %}

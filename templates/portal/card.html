@@ -106,7 +106,8 @@
         <div class="idc-rule"></div>
         <div class="idc-photo">{% if person.photo %}<img src="{{ person.photo }}" alt="Photo of {{ person.name }}">{% else %}<span aria-hidden="true">{{ person.initials }}</span>{% endif %}</div>
         <div class="idc-who">
-          <div class="idc-name{% if person.name|length > 22 %} long{% endif %}">{{ person.name }}</div>
+          {% set card_name = person.preferredName or person.name %}
+          <div class="idc-name{% if card_name|length > 22 %} long{% endif %}">{{ card_name }}</div>
           <div class="idc-role">{{ person.role }}</div>
           <dl class="idc-fields">
             <div><dt>Flyby ID</dt><dd class="idc-num">{{ card.flybyId or '—' }}</dd></div>

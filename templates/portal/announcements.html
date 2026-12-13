@@ -1,0 +1,32 @@
+{% extends "portal/base.html" %}
+{% block title %}Announcements{% endblock %}
+{% block style %}
+    .news { list-style: none; margin: 0; padding: 0; }
+    .news > li { padding: 14px 0; border-top: 1px solid var(--line); }
+    .news > li:first-child { border-top: 0; }
+    .news h3 { margin: 0; font-size: 16px; }
+    .news .new { display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 3px; font-size: 11px; font-weight: 700;
+                 color: var(--navy); background: #FFD36B; vertical-align: 2px; }
+    .news .by { display: block; margin: 2px 0 8px; font-size: 13px; color: var(--muted); }
+    .news p { margin: 0 0 8px; font-size: 14px; line-height: 1.55; max-width: 75ch; }
+{% endblock %}
+{% block main %}
+  <p class="small" style="margin:0 0 8px"><a href="/me">Back to profile</a></p>
+  <h1>Announcements</h1>
+  <p class="lede">News and notices from the Flyby AI team, newest first.</p>
+  <section class="card" aria-label="Announcements">
+    <div class="in">
+      {% if announcements %}
+      <ul class="news">
+        {% for a in announcements %}
+        <li><h3>{{ a.title }}{% if a.unread %}<span class="new">New</span>{% endif %}</h3>
+          <span class="by">{{ a.postedOn }}{% if a.author %} · {{ a.author }}{% endif %}</span>
+          {% for para in a.paragraphs %}<p>{% for line in para %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</p>{% endfor %}</li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="empty">No announcements yet.</p>
+      {% endif %}
+    </div>
+  </section>
+{% endblock %}

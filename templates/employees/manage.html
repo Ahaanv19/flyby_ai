@@ -1,0 +1,215 @@
+{% extends "layouts/base.html" %}
+{% set project = "Employees" %}
+{#
+  One person's record (Flyby admins only): their contact and emergency details
+  (they keep these up to date on their profile), mentor, learning goals,
+  evaluations, time off, questions and which policies they accepted.
+#}
+{% block style %}
+{% include "employees/_style.html" %}
+<style>
+  .who { display: flex; align-items: center; gap: .9rem; }
+  .who .face { width: 52px; height: 52px; border-radius: 50%; overflow: hidden; display: grid; place-items: center; flex: none;
+               font-weight: 800; color: #fff; background: #3b5b8f; border: 1px solid var(--fly-border-strong); }
+  .who .face img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .goal-status { width: auto; padding: .3rem .45rem; font-size: .8rem; }
+  details.edit summary { cursor: pointer; color: var(--fly-cta); font-size: .8rem; font-weight: 700; }
+  details.edit[open] { margin-top: .5rem; }
+  details.edit .fly-form { margin-top: .5rem; }
+</style>
+{% endblock %}
+
+{% block body %}
+<div class="fly-wrap">
+  <div class="fly-head">
+    <div class="who">
+      <span class="face">{% if e.hasPhoto %}<img src="{{ url_for('employees_photo', intern_id=e.id) }}?v={{ e.photoVersion }}" alt="">{% else %}<span aria-hidden="true">{{ (e.name.split()[:2] | map('first') | join) | upper }}</span>{% endif %}</span>
+      <div>
+        <h1>{{ e.name }}</h1>
+        <p>{{ e.role }} · Flyby ID <span style="font-family:ui-monospace,Menlo,monospace">{{ e.flybyId or '—' }}</span>{% if started_on %} · started {{ started_on }}{% endif %} · {{ hours.total }} approved hours</p>
+      </div>
+    </div>
+    <span style="flex:1"></span>
+    {% if not e.isAdmin %}
+    <form method="post" action="{{ url_for('employees_view_as', intern_id=e.id) }}" style="margin:0"><button class="fly-act" type="submit">Open profile</button></form>
+    {% endif %}
+  </div>
+{% set section = 'list' %}
+{% include "employees/_subnav.html" %}
+
+  <div class="fly-grid2">
+    <section class="fly-panel fly-box" aria-labelledby="contact-h">
+      <h2 id="contact-h">Contact and emergency {% if contact and contact.updatedAt %}<span class="fly-dim">updated <time data-local datetime="{{ contact.updatedAt }}">{{ contact.updatedAt[:10] }}</time></span>{% endif %}</h2>
+      <dl class="fly-facts">
+        <div><dt>Personal email</dt><dd>{{ e.email }}</dd></div>
+        <div><dt>Preferred name</dt><dd>{{ (contact.preferredName if contact) or '—' }}{% if contact and contact.pronouns %} ({{ contact.pronouns }}){% endif %}</dd></div>
+        <div><dt>Phone</dt><dd>{{ (contact.phone if contact) or 'Not added' }}</dd></div>
+        <div><dt>Mailing address</dt><dd style="white-space:pre-line">{{ (contact.address if contact) or 'Not added' }}</dd></div>
+        <div><dt>Emergency contact</dt><dd>{% if contact and contact.emergencyName %}{{ contact.emergencyName }}{% if contact.emergencyRelationship %} ({{ contact.emergencyRelationship }}){% endif %}<br><span class="fly-dim">{{ contact.emergencyPhone }}{% if contact.emergencyEmail %} · {{ contact.emergencyEmail }}{% endif %}</span>{% else %}<span class="fly-wait">Not added</span>{% endif %}</dd></div>
+      </dl>
+      <p class="fly-dim" style="margin:.6rem 0 0">{{ e.name.split()[0] }} keeps these up to date on their company profile.</p>
+    </section>
+
+    <div>
+      <section class="fly-panel fly-box" aria-labelledby="mentor-h">
+        <h2 id="mentor-h">Mentor</h2>
+        <form class="fly-form" id="mentor-form" data-id="{{ e.id }}">
+          <label>Mentor shown on their profile
+            <select class="fly-field" name="mentor">
+              <option value="" {% if not mentor_choice %}selected{% endif %}>{% if default_mentor %}Default: {{ default_mentor.name }}{% else %}Default: none{% endif %}</option>
+              {% for a in admins %}<option value="{{ a.id }}" {% if mentor_choice == a.id %}selected{% endif %}>{{ a.name }}</option>{% endfor %}
+              <option value="{{ no_mentor }}" {% if mentor_choice == no_mentor %}selected{% endif %}>No mentor</option>
+            </select></label>
+          <div class="actions"><button class="fly-act primary" type="submit">Save</button>
+            <span class="fly-dim">Now: {{ mentor.name if mentor else 'no mentor' }}</span></div>
+        </form>
+      </section>
+
+      <section class="fly-panel fly-box" aria-labelledby="pol-h">
+        <h2 id="pol-h">Policies <a class="fly-act small" href="/employees/policies">Manage</a></h2>
+        {% if policies %}
+        <ul class="fly-items">
+          {% for p in policies %}<li><div class="top"><span>{{ p.title }}{% if p.version > 1 %} <span class="fly-dim">v{{ p.version }}</span>{% endif %}</span>
+            {% if p.accepted %}<span class="fly-tag ok">Accepted {{ p.acceptedOn }}</span>{% else %}<span class="fly-tag">Not accepted yet</span>{% endif %}</div></li>{% endfor %}
+        </ul>
+        {% else %}<p class="fly-empty">No policies posted.</p>{% endif %}
+      </section>
+    </div>
+  </div>
+
+  <section class="fly-panel fly-box" aria-labelledby="goals-h" style="margin-top:1rem">
+    <h2 id="goals-h">Learning goals <span class="fly-dim">{{ goals|selectattr('status', 'equalto', 'met')|list|length }} of {{ goals|length }} met</span></h2>
+    {% if goals %}
+    <ul class="fly-items">
+      {% for g in goals %}
+      <li>
+        <div class="top"><span class="t">{{ g.title }}</span><span style="flex:1"></span>
+          <select class="fly-field goal-status" data-goal="{{ g.id }}" aria-label="Status of {{ g.title }}">
+            {% for key, label in goal_statuses.items() %}<option value="{{ key }}" {% if g.status == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
+          </select>
+          <button class="fly-act small danger" type="button" data-remove-goal="{{ g.id }}" data-title="{{ g.title }}">Remove</button></div>
+        {% if g.detail %}<div class="msg" style="white-space:pre-line">{{ g.detail }}</div>{% endif %}
+        <details class="edit"><summary>Edit</summary>
+          <form class="fly-form goal-edit" data-goal="{{ g.id }}">
+            <label>Goal<input class="fly-field" name="title" maxlength="160" value="{{ g.title }}" required></label>
+            <label>Details<textarea class="fly-field" name="detail" maxlength="1000" rows="3">{{ g.detail }}</textarea></label>
+            <div class="actions"><button class="fly-act primary small" type="submit">Save goal</button></div>
+          </form>
+        </details>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}<p class="fly-empty">No goals yet.</p>{% endif %}
+    <form class="fly-form" id="goal-form" data-id="{{ e.id }}" style="margin-top:1rem;padding-top:1rem;border-top:1px solid var(--fly-border)">
+      <div class="row">
+        <label>New goal<input class="fly-field" name="title" maxlength="160" placeholder="For example: Run 5 customer discovery interviews" required></label>
+        <label>Status<select class="fly-field" name="status">{% for key, label in goal_statuses.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+      </div>
+      <label>Details (optional)<textarea class="fly-field" name="detail" maxlength="1000" rows="2" style="min-height:3.5rem"></textarea></label>
+      <div class="actions"><button class="fly-act primary" type="submit">Add goal</button></div>
+    </form>
+  </section>
+
+  <section class="fly-panel fly-box" aria-labelledby="ev-h">
+    <h2 id="ev-h">Evaluations <a class="fly-act small primary" href="{{ url_for('employees_new_evaluation', intern_id=e.id) }}">New evaluation</a></h2>
+    {% if evaluations %}
+    <ul class="fly-items">
+      {% for ev in evaluations %}
+      <li>
+        <div class="top"><span class="t">{{ ev.label }}</span>{% if ev.period %}<span class="fly-dim">{{ ev.period }}</span>{% endif %}
+          {% if ev.sharedOn %}<span class="fly-tag ok">Shared {{ ev.sharedOn }}</span>{% else %}<span class="fly-tag off">Draft</span>{% endif %}
+          <span class="fly-dim">by {{ ev.evaluator or '—' }} · saved {{ ev.updatedOn }}</span>
+          {% if ev.emailError %}<span class="fly-bad">email not sent: {{ ev.emailError }}</span>{% endif %}</div>
+        <div class="ops">
+          <a class="fly-act small" href="{{ url_for('employees_edit_evaluation', intern_id=e.id, evaluation_id=ev.id) }}">Edit</a>
+          <a class="fly-act small" href="{{ url_for('employees_preview_evaluation', intern_id=e.id, evaluation_id=ev.id) }}" target="_blank" rel="noopener">Preview</a>
+          {% if not ev.sharedOn %}<button class="fly-act small approve" type="button" data-share="{{ ev.id }}" data-label="{{ ev.label }}">Share with {{ e.name.split()[0] }}</button>{% endif %}
+          <button class="fly-act small danger" type="button" data-delete-ev="{{ ev.id }}" data-label="{{ ev.label }}" data-shared="{{ 'yes' if ev.sharedOn }}">Delete</button>
+        </div>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}<p class="fly-empty">No evaluations yet. Drafts stay here until you share them.</p>{% endif %}
+  </section>
+
+  <div class="fly-grid2" style="margin-top:1rem">
+    <section class="fly-panel fly-box" aria-labelledby="off-h">
+      <h2 id="off-h">Time off</h2>
+      {% if time_off %}
+      <ul class="fly-items">
+        {% for t in time_off %}
+        <li>
+          <div class="top"><span class="t">{{ t.range }}</span><span class="fly-dim">{{ t.daysText }} · {{ t.kind }}</span>
+            {% if t.status == 'pending' %}<span class="fly-tag">Waiting</span>{% elif t.status == 'approved' %}<span class="fly-tag ok">Approved</span>{% elif t.status == 'denied' %}<span class="fly-tag bad">Denied</span>{% else %}<span class="fly-tag off">Cancelled</span>{% endif %}</div>
+          {% if t.note %}<div class="msg">“{{ t.note }}”</div>{% endif %}
+          {% if t.decidedOn %}<div class="fly-dim" style="margin-top:.3rem">{{ t.decidedBy }} · {{ t.decidedOn }}{% if t.decisionNote %} · “{{ t.decisionNote }}”{% endif %}</div>{% endif %}
+          {% if t.status == 'pending' %}<div class="ops"><a class="fly-act small" href="/employees/requests">Decide on the Requests page</a></div>{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="fly-empty">No time off requested.</p>{% endif %}
+    </section>
+
+    <section class="fly-panel fly-box" aria-labelledby="q-h">
+      <h2 id="q-h">Questions</h2>
+      {% if questions %}
+      <ul class="fly-items">
+        {% for q in questions %}
+        <li>
+          <div class="top"><span class="t">{{ q.subject }}</span><span class="fly-dim">{{ q.topic }} · {{ q.askedOn }}</span>
+            {% if q.status == 'answered' %}<span class="fly-tag ok">Answered</span>{% else %}<span class="fly-tag">Open</span>{% endif %}</div>
+          {% if q.status != 'answered' %}<div class="ops"><a class="fly-act small" href="/employees/requests#q-{{ q.id }}">Answer on the Requests page</a></div>{% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="fly-empty">No questions asked.</p>{% endif %}
+    </section>
+  </div>
+</div>
+
+{% include "employees/_script.html" %}
+<script>
+  const personId = {{ e.id | tojson }};
+  document.getElementById('mentor-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const data = await postJSON(`/employees/${personId}/mentor`, { mentor: event.target.elements['mentor'].value });
+    if (data) { notify(data.message); reloadSoon(); }
+  });
+  document.getElementById('goal-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = event.target;
+    const data = await postJSON(`/employees/${personId}/goals`, Object.fromEntries(new FormData(form).entries()));
+    if (data) { notify(data.message); reloadSoon(800); }
+  });
+  document.querySelectorAll('.goal-status').forEach((select) => select.addEventListener('change', async () => {
+    const data = await postJSON(`/employees/${personId}/goals/${select.dataset.goal}`, { status: select.value });
+    if (data) notify(`${data.message} ${data.statusLabel}.`);
+  }));
+  document.querySelectorAll('.goal-edit').forEach((form) => form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const data = await postJSON(`/employees/${personId}/goals/${form.dataset.goal}`, Object.fromEntries(new FormData(form).entries()));
+    if (data) { notify(data.message); reloadSoon(800); }
+  }));
+  document.querySelectorAll('[data-remove-goal]').forEach((button) => button.addEventListener('click', async () => {
+    if (!confirm(`Remove the goal “${button.dataset.title}”?`)) return;
+    const data = await postJSON(`/employees/${personId}/goals/${button.dataset.removeGoal}/delete`, {});
+    if (data) { notify(data.message); reloadSoon(800); }
+  }));
+  document.querySelectorAll('[data-share]').forEach((button) => button.addEventListener('click', async () => {
+    if (!confirm(`Share the ${button.dataset.label.toLowerCase()} with {{ e.name.split()[0] }}? It shows on their profile and they get an email.`)) return;
+    button.disabled = true;
+    const data = await postJSON(`/employees/${personId}/evaluations/${button.dataset.share}/share`, {});
+    if (data) { notify(data.message, data.emailed === false); reloadSoon(1600); } else button.disabled = false;
+  }));
+  document.querySelectorAll('[data-delete-ev]').forEach((button) => button.addEventListener('click', async () => {
+    const shared = button.dataset.shared ? ' It\'s shared, so it disappears from their profile too.' : '';
+    if (!confirm(`Delete this ${button.dataset.label.toLowerCase()}?${shared}`)) return;
+    const data = await postJSON(`/employees/${personId}/evaluations/${button.dataset.deleteEv}/delete`, {});
+    if (data) { notify(data.message); reloadSoon(800); }
+  }));
+  document.querySelectorAll('time[data-local]').forEach((el) => {
+    const when = new Date(el.getAttribute('datetime'));
+    if (!isNaN(when)) el.textContent = when.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  });
+</script>
+{% endblock %}

@@ -1,0 +1,63 @@
+{% extends "portal/base.html" %}
+{% block title %}Contact and emergency{% endblock %}
+{% block main %}
+  <h1>Contact and emergency</h1>
+  <p class="lede">Keep these up to date. Only you and Flyby admins can see them. Your legal name and personal email
+     come from your onboarding; ask your admin to change those.</p>
+
+  <section class="card" aria-labelledby="details-h">
+    <h2 id="details-h">Your details</h2>
+    <div class="in">
+      <form class="form" id="details-form" novalidate>
+        <fieldset>
+          <legend>About you</legend>
+          <div class="row">
+            <label>Preferred name <span class="opt">Optional. It goes on your ID card.</span>
+              <input type="text" name="preferredName" maxlength="80" autocomplete="nickname" value="{{ contact.preferredName }}"></label>
+            <label>Pronouns <span class="opt">Optional, for example she/her</span>
+              <input type="text" name="pronouns" maxlength="40" value="{{ contact.pronouns }}"></label>
+          </div>
+          <div class="row">
+            <label>Phone
+              <input type="tel" name="phone" maxlength="40" autocomplete="tel" value="{{ contact.phone }}"></label>
+            <label>Mailing address
+              <textarea name="address" maxlength="300" autocomplete="street-address" rows="3" style="min-height:0">{{ contact.address }}</textarea></label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Emergency contact</legend>
+          <div class="row">
+            <label>Name
+              <input type="text" name="emergencyName" maxlength="120" value="{{ contact.emergencyName }}"></label>
+            <label>Relationship <span class="opt">For example parent, partner, friend</span>
+              <input type="text" name="emergencyRelationship" maxlength="60" value="{{ contact.emergencyRelationship }}"></label>
+          </div>
+          <div class="row">
+            <label>Phone
+              <input type="tel" name="emergencyPhone" maxlength="40" value="{{ contact.emergencyPhone }}"></label>
+            <label>Email <span class="opt">Optional</span>
+              <input type="email" name="emergencyEmail" maxlength="255" value="{{ contact.emergencyEmail }}"></label>
+          </div>
+        </fieldset>
+        <div class="actions">
+          <button class="btn" type="submit">Save</button>
+          <a class="btn quiet" href="/me">Back to profile</a>
+        </div>
+      </form>
+    </div>
+  </section>
+{% endblock %}
+{% block scripts %}
+<script>
+  document.getElementById('details-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = event.target;
+    const body = Object.fromEntries(new FormData(form).entries());
+    const button = form.querySelector('button[type=submit]');
+    button.disabled = true;
+    const data = await send('/me/details', body);
+    button.disabled = false;
+    if (data) { notify(data.message || 'Saved'); setTimeout(() => { window.location.href = '/me'; }, 900); }
+  });
+</script>
+{% endblock %}

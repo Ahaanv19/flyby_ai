@@ -1,0 +1,35 @@
+{# One evaluation as a printable sheet. Needs `evaluation` (see _evaluation_view in main.py). #}
+  <article class="sheet" aria-label="{{ evaluation.label }}">
+    <header>
+      <img src="/static/assets/flyby-logo.png?v=3" alt="Flyby">
+      <div class="doc"><b>{{ evaluation.label }}</b><span>{% if evaluation.period %}{{ evaluation.period }}{% else %}Written {{ evaluation.writtenOn }}{% endif %}</span></div>
+    </header>
+    <dl class="who">
+      <div><dt>Name</dt><dd>{{ evaluation.employee }}</dd></div>
+      <div><dt>Flyby ID</dt><dd class="mono">{{ evaluation.flybyId or '—' }}</dd></div>
+      <div><dt>Role</dt><dd>{{ evaluation.role }}</dd></div>
+      <div><dt>Evaluated by</dt><dd>{{ evaluation.evaluator or 'Flyby AI' }}</dd></div>
+      <div><dt>{{ 'Shared' if evaluation.sharedOn else 'Last saved' }}</dt><dd>{{ evaluation.sharedOn or evaluation.updatedOn }}</dd></div>
+      <div><dt>Company</dt><dd>Flyby AI</dd></div>
+    </dl>
+    {% if evaluation.rated %}
+    <h3>Ratings</h3>
+    <table class="rates">
+      <thead><tr><th>Area</th><th>Rating</th><th>Out of 5</th></tr></thead>
+      <tbody>
+        {% for r in evaluation.ratings %}
+        <tr><td>{{ r.area }}</td><td>{{ r.text or 'Not rated' }}</td>
+            <td class="dots">{% if r.value %}<span class="visually-hidden">{{ r.value }} out of 5</span>{% for n in range(1, 6) %}<span class="dot{{ ' on' if n <= r.value }}" aria-hidden="true"></span>{% endfor %}{% else %}—{% endif %}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+    {% if evaluation.strengths %}<h3>Strengths</h3><div class="prose">{% for para in evaluation.strengths %}<p>{% for line in para %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</p>{% endfor %}</div>{% endif %}
+    {% if evaluation.growth %}<h3>Areas to grow</h3><div class="prose">{% for para in evaluation.growth %}<p>{% for line in para %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</p>{% endfor %}</div>{% endif %}
+    {% if evaluation.comments %}<h3>Comments</h3><div class="prose">{% for para in evaluation.comments %}<p>{% for line in para %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</p>{% endfor %}</div>{% endif %}
+    <div class="sign">
+      <div><b>{{ evaluation.evaluator or 'Flyby AI' }}</b>Evaluator, Flyby AI</div>
+      <div><b>{{ evaluation.employee }}</b>{{ evaluation.role }}</div>
+    </div>
+    <p class="fine">Flyby AI {{ evaluation.label | lower }} for {{ evaluation.employee }}. Questions: ahaan@flybyai.net</p>
+  </article>

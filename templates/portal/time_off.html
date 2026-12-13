@@ -1,0 +1,104 @@
+{% extends "portal/base.html" %}
+{% block title %}Time off{% endblock %}
+{% block style %}
+    .cols { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 16px; align-items: start; }
+    .cols .card + .card { margin-top: 0; }
+    .totals { display: flex; flex-wrap: wrap; gap: 8px 28px; margin: 0 0 16px; padding: 0; }
+    .totals div { display: grid; }
+    .totals dt { font-size: 13px; color: var(--muted); }
+    .totals dd { margin: 0; font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    table.list td .why { display: block; margin-top: 3px; font-size: 13px; color: var(--muted); }
+    @media (max-width: 960px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+{% endblock %}
+{% block main %}
+  <h1>Time off</h1>
+  <p class="lede">Ask for days off, like exams or a trip. An admin approves it, you get an email, and approved days
+     show on your timecard.</p>
+
+  <dl class="totals">
+    <div><dt>Approved in {{ year }}</dt><dd>{{ approved_days }} day{{ '' if approved_days == 1 else 's' }}</dd></div>
+    <div><dt>Waiting for a decision</dt><dd>{{ pending_count }}</dd></div>
+  </dl>
+
+  <div class="cols">
+    <section class="card" aria-labelledby="ask-h">
+      <h2 id="ask-h">Request time off</h2>
+      <div class="in">
+        <form class="form" id="off-form" novalidate>
+          <div class="row">
+            <label>First day<input type="date" name="firstDay" required></label>
+            <label>Last day <span class="opt">Same as the first for one day</span><input type="date" name="lastDay"></label>
+          </div>
+          <label>Type
+            <select name="kind" required>
+              <option value="">Choose…</option>
+              {% for kind in kinds %}<option>{{ kind }}</option>{% endfor %}
+            </select></label>
+          <label>Note <span class="opt">Optional</span>
+            <textarea name="note" maxlength="500" rows="3" style="min-height:0"></textarea></label>
+          <div class="actions">
+            <button class="btn" type="submit">Send request</button>
+            <span class="help">Up to {{ max_days }} days at a time.</span>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="list-h">
+      <h2 id="list-h">Your requests</h2>
+      <div class="in scroll">
+        {% if requests %}
+        <table class="list">
+          <thead><tr><th>Dates</th><th>Type</th><th>Status</th><th></th></tr></thead>
+          <tbody>
+            {% for r in requests %}
+            <tr>
+              <td>{{ r.range }}<span class="why">{{ r.daysText }} · asked {{ r.requestedOn }}</span>{% if r.note %}<span class="why">“{{ r.note }}”</span>{% endif %}</td>
+              <td>{{ r.kind }}</td>
+              <td>
+                {% if r.status == 'approved' %}<span class="pill ok">Approved</span>
+                {% elif r.status == 'pending' %}<span class="pill wait">Waiting</span>
+                {% elif r.status == 'denied' %}<span class="pill bad">Not approved</span>
+                {% else %}<span class="pill none">Cancelled</span>{% endif %}
+                {% if r.decidedOn %}<span class="why">{{ r.decidedBy or 'Admin' }} · {{ r.decidedOn }}</span>{% endif %}
+                {% if r.decisionNote %}<span class="why">“{{ r.decisionNote }}”</span>{% endif %}
+              </td>
+              <td class="num">{% if r.cancellable %}<button class="btn quiet small" type="button" data-cancel="{{ r.id }}" data-range="{{ r.range }}">Cancel</button>{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% else %}
+        <p class="empty">No requests yet.</p>
+        {% endif %}
+      </div>
+    </section>
+  </div>
+{% endblock %}
+{% block scripts %}
+<script>
+  const offForm = document.getElementById('off-form');
+  offForm.elements['firstDay'].addEventListener('change', () => {
+    const last = offForm.elements['lastDay'];
+    if (!last.value || last.value < offForm.elements['firstDay'].value) last.value = offForm.elements['firstDay'].value;
+  });
+  offForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const body = Object.fromEntries(new FormData(offForm).entries());
+    if (!body.firstDay) { notify('Choose the first day.', true); return; }
+    if (!body.kind) { notify('Choose the type of time off.', true); return; }
+    const button = offForm.querySelector('button[type=submit]');
+    button.disabled = true;
+    const data = await send('/me/time-off', body);
+    button.disabled = false;
+    if (data) { notify(data.message || 'Requested'); setTimeout(() => window.location.reload(), 1200); }
+  });
+  document.querySelectorAll('[data-cancel]').forEach((button) => button.addEventListener('click', async () => {
+    if (!confirm(`Cancel your time off for ${button.dataset.range}?`)) return;
+    button.disabled = true;
+    const data = await send(`/me/time-off/${button.dataset.cancel}/cancel`, {});
+    if (data) { notify(data.message || 'Cancelled'); setTimeout(() => window.location.reload(), 900); }
+    else button.disabled = false;
+  }));
+</script>
+{% endblock %}

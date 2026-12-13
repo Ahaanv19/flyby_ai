@@ -68,6 +68,8 @@
     td.date small { margin-left: .35rem; font-weight: 600; color: var(--muted); }
     td.date .now { display: inline-block; margin-left: .4rem; padding: .02rem .35rem; border-radius: 3px; font-size: .72rem; font-weight: 600;
                    color: #fff; background: var(--cta); vertical-align: 1px; }
+    td.date .off { display: block; width: max-content; margin-top: .15rem; padding: .02rem .35rem; border-radius: 3px; font-size: .72rem;
+                   font-weight: 600; color: var(--wait); background: var(--wait-bg); }
     input.punch { width: 7.4rem; font: inherit; font-size: .9rem; font-variant-numeric: tabular-nums; text-align: center; padding: .38rem .4rem;
                   border: 1px solid var(--edge); border-radius: 3px; background: #fff; color: var(--ink); }
     input.punch::placeholder { color: #A7B1C2; }
@@ -117,6 +119,7 @@
       td.date { width: 52px; line-height: 1.15; }
       td.date small { display: block; margin-left: 0; }
       td.date .now { display: none; }
+      td.date .off { font-size: .64rem; padding: 0 .2rem; white-space: normal; width: auto; }
       table.punch th.io, table.punch td.io { width: auto; }
       input.punch { width: 100%; min-width: 4.6rem; font-size: .82rem; padding: .34rem .15rem; }
       td.num { width: 46px; }
@@ -375,6 +378,7 @@
           date.textContent = weekday;
           if (rest.length) date.appendChild(cell('small', '', rest.join(', ')));
           if (index === CARD.todayIndex) date.appendChild(cell('span', 'now', 'Today'));
+          if (CARD.timeOff && CARD.timeOff[index]) date.appendChild(cell('span', 'off', CARD.timeOff[index]));
         }
         tr.appendChild(date);
 

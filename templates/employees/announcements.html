@@ -1,0 +1,68 @@
+{% extends "layouts/base.html" %}
+{% set project = "Employees" %}
+{# Post announcements to everyone on the Employees list (Flyby admins only). #}
+{% block style %}{% include "employees/_style.html" %}{% endblock %}
+
+{% block body %}
+<div class="fly-wrap">
+  <div class="fly-head">
+    <div>
+      <h1>Announcements</h1>
+      <p>Post a notice to everyone on the Employees list. It shows on their company profile, marked new until they read it,
+         and can go out by email too.</p>
+    </div>
+  </div>
+{% set section = 'announcements' %}
+{% include "employees/_subnav.html" %}
+
+  <section class="fly-panel fly-box" aria-labelledby="new-h">
+    <h2 id="new-h">New announcement</h2>
+    <form class="fly-form" id="post-form">
+      <label>Title<input class="fly-field" name="title" maxlength="120" required></label>
+      <label>Announcement<textarea class="fly-field" name="body" maxlength="5000" rows="6" required></textarea></label>
+      <div class="actions">
+        <label class="check"><input type="checkbox" name="email" checked> Also email it to {{ recipients }} {{ 'person' if recipients == 1 else 'people' }} (everyone but you)</label>
+        <span style="flex:1"></span>
+        <button class="fly-act primary" type="submit">Post announcement</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="fly-panel fly-box" aria-labelledby="list-h">
+    <h2 id="list-h">Posted <span class="fly-dim">{{ announcements|length }}</span></h2>
+    {% if announcements %}
+    <ul class="fly-items">
+      {% for a in announcements %}
+      <li>
+        <div class="top"><span class="t">{{ a.title }}</span><span class="fly-dim">{{ a.postedOn }}{% if a.author %} · {{ a.author }}{% endif %} · read by {{ a.reads }} of {{ people }}{% if a.emailed or a.failures %} · emailed {{ a.emailed }}{% if a.failures %}, <span class="fly-bad">{{ a.failures }} not sent</span>{% endif %}{% endif %}</span>
+          <span style="flex:1"></span><button class="fly-act small danger" type="button" data-delete="{{ a.id }}" data-title="{{ a.title }}">Remove</button></div>
+        <div class="msg">{% for para in a.paragraphs %}<p>{% for line in para %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</p>{% endfor %}</div>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}<p class="fly-empty">Nothing posted yet.</p>{% endif %}
+  </section>
+</div>
+
+{% include "employees/_script.html" %}
+<script>
+  document.getElementById('post-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = event.target;
+    const title = form.elements['title'].value.trim(), body = form.elements['body'].value.trim();
+    if (!title || !body) { notify('Add a title and the announcement.', true); return; }
+    const email = form.elements['email'].checked;
+    if (!confirm(email ? 'Post this and email it to everyone on the Employees list?' : 'Post this to everyone\'s profile?')) return;
+    const button = form.querySelector('button[type=submit]');
+    button.disabled = true; button.textContent = email ? 'Posting and emailing…' : 'Posting…';
+    const data = await postJSON('/employees/announcements', { title, body, email });
+    button.disabled = false; button.textContent = 'Post announcement';
+    if (data) { notify(data.message, data.failed > 0); reloadSoon(1800); }
+  });
+  document.querySelectorAll('[data-delete]').forEach((button) => button.addEventListener('click', async () => {
+    if (!confirm(`Remove “${button.dataset.title}” from everyone's profile? Emails already sent can't be taken back.`)) return;
+    const data = await postJSON(`/employees/announcements/${button.dataset.delete}/delete`, {});
+    if (data) { notify(data.message); reloadSoon(900); }
+  }));
+</script>
+{% endblock %}

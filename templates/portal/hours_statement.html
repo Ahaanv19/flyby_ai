@@ -1,0 +1,70 @@
+{% extends "portal/base.html" %}
+{#
+  A statement of every approved week (/me/hours/statement), made fresh each
+  time from the approved hours. It's a record to print or save, not a signed
+  certification letter.
+#}
+{% block title %}Hours statement{% endblock %}
+{% block style %}
+    .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-bottom: 16px; }
+    .tools p { margin: 0; font-size: 14px; color: var(--muted); }
+    .sheet { max-width: 8.5in; padding: 40px 48px 36px; background: #fff; border: 1px solid var(--line); border-radius: 4px; }
+    .sheet header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding-bottom: 14px;
+                    border-bottom: 2px solid var(--navy); }
+    .sheet header img { height: 30px; width: auto; display: block; }
+    .sheet header .doc { text-align: right; }
+    .sheet header .doc b { display: block; font-size: 18px; }
+    .sheet header .doc span { font-size: 13px; color: var(--muted); }
+    .sheet .who { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 20px; margin: 18px 0; }
+    .sheet .who dt { font-size: 12px; color: var(--muted); }
+    .sheet .who dd { margin: 2px 0 0; font-size: 14px; font-weight: 600; }
+    .sheet table.list th { color: var(--ink-2); background: var(--tint); }
+    .sheet tfoot td { font-weight: 700; border-top: 2px solid var(--navy); border-bottom: 0; }
+    .sheet .fine { margin: 22px 0 0; font-size: 12px; color: var(--muted); line-height: 1.5; }
+    @media (max-width: 700px) { .sheet { padding: 22px 18px; } .sheet .who { grid-template-columns: minmax(0, 1fr); } }
+    @media print {
+      @page { size: letter portrait; margin: .6in; }
+      html, body { background: #fff !important; min-height: 0; }
+      header.top, nav.pages, section.me, main > h1, main > .lede, .tools, footer.foot, #toast { display: none !important; }
+      .wrap.page { display: block; width: auto; margin: 0; padding: 0; }
+      .sheet { max-width: none; padding: 0; border: 0; }
+      .sheet * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    }
+{% endblock %}
+{% block main %}
+  <h1>Hours statement</h1>
+  <div class="tools">
+    <button class="btn" type="button" onclick="window.print()">Print or save as PDF</button>
+    <a class="btn quiet" href="/me/hours">Back to hours</a>
+    <p>Lists every approved week as of today. It isn't a signed certification letter; ask your supervisor for one of those.</p>
+  </div>
+
+  <article class="sheet" aria-label="Hours statement">
+    <header>
+      <img src="/static/assets/flyby-logo.png?v=3" alt="Flyby">
+      <div class="doc"><b>Statement of approved hours</b><span>Generated {{ generated }}</span></div>
+    </header>
+    <dl class="who">
+      <div><dt>Name</dt><dd>{{ person.name }}</dd></div>
+      <div><dt>Flyby ID</dt><dd class="mono">{{ person.flybyId or '—' }}</dd></div>
+      <div><dt>Role</dt><dd>{{ person.role }}</dd></div>
+      <div><dt>Start date</dt><dd>{{ start_date or 'Not set' }}</dd></div>
+      {% if supervisor %}<div><dt>Supervisor</dt><dd>{{ supervisor }}</dd></div>{% endif %}
+      <div><dt>Company</dt><dd>Flyby AI</dd></div>
+    </dl>
+    {% if rows %}
+    <table class="list">
+      <thead><tr><th>Week</th><th>Dates</th><th>Approved on</th><th class="num">Hours</th></tr></thead>
+      <tbody>
+        {% for r in rows %}<tr><td>Week {{ r.week }}</td><td>{{ r.range or '—' }}</td><td>{{ r.approvedOn }}</td><td class="num">{{ r.hours }}</td></tr>{% endfor %}
+      </tbody>
+      <tfoot><tr><td colspan="3">Total approved ({{ rows|length }} week{{ '' if rows|length == 1 else 's' }})</td><td class="num">{{ total }}</td></tr></tfoot>
+    </table>
+    {% else %}
+    <p class="empty">No approved weeks yet.</p>
+    {% endif %}
+    <p class="fine">This statement lists the hours Flyby AI approved on {{ person.name }}'s timecard as of {{ generated }}.
+       Hours waiting for approval and drafts aren't included. For a signed work experience certification letter, contact
+       ahaan@flybyai.net.</p>
+  </article>
+{% endblock %}

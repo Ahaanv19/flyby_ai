@@ -1,0 +1,79 @@
+{% extends "portal/base.html" %}
+{% block title %}Help{% endblock %}
+{% block style %}
+    .cols { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 16px; align-items: start; }
+    .cols .card + .card { margin-top: 0; }
+    .qs { list-style: none; margin: 0; padding: 0; }
+    .qs > li { padding: 12px 0; border-top: 1px solid var(--line); }
+    .qs > li:first-child { border-top: 0; }
+    .qs .top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+    .qs .t { font-weight: 600; font-size: 14px; }
+    .qs .meta { display: block; margin-top: 2px; font-size: 13px; color: var(--muted); }
+    .qs .msg { margin-top: 8px; }
+    .qs .msg p, .qs .ans p { margin: 0 0 6px; font-size: 14px; line-height: 1.5; }
+    .qs .ans { margin-top: 10px; padding: 10px 12px; background: var(--tint); border-left: 3px solid var(--ok); }
+    .qs .ans b { display: block; margin-bottom: 4px; font-size: 13px; }
+    @media (max-width: 960px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+{% endblock %}
+{% block main %}
+  <h1>Help</h1>
+  <p class="lede">Ask a question about your hours, time off, documents or anything else. It goes to {{ supervisor_name }}
+     by email, and the answer shows here.</p>
+
+  <div class="cols">
+    <section class="card" aria-labelledby="ask-h">
+      <h2 id="ask-h">Ask a question</h2>
+      <div class="in">
+        <form class="form" id="ask-form" novalidate>
+          <label>About
+            <select name="topic" required>
+              <option value="">Choose…</option>
+              {% for topic in topics %}<option>{{ topic }}</option>{% endfor %}
+            </select></label>
+          <label>Subject<input type="text" name="subject" maxlength="120" required></label>
+          <label>Your question<textarea name="message" maxlength="3000" rows="6" required></textarea></label>
+          <div class="actions"><button class="btn" type="submit">Send question</button></div>
+        </form>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="mine-h">
+      <h2 id="mine-h">Your questions</h2>
+      <div class="in">
+        {% if questions %}
+        <ul class="qs">
+          {% for q in questions %}
+          <li>
+            <div class="top"><span class="t">{{ q.subject }}</span>{% if q.status == 'answered' %}<span class="pill ok">Answered</span>{% else %}<span class="pill wait">Waiting for an answer</span>{% endif %}</div>
+            <span class="meta">{{ q.topic }} · asked {{ q.askedOn }}</span>
+            <div class="msg">{% for para in q.paragraphs %}<p>{% for line in para %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</p>{% endfor %}</div>
+            {% if q.answer %}
+            <div class="ans"><b>{{ q.answeredBy or 'Flyby AI' }} · {{ q.answeredOn }}</b>
+              {% for para in q.answer %}<p>{% for line in para %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</p>{% endfor %}</div>
+            {% endif %}
+          </li>
+          {% endfor %}
+        </ul>
+        {% else %}
+        <p class="empty">No questions yet.</p>
+        {% endif %}
+      </div>
+    </section>
+  </div>
+{% endblock %}
+{% block scripts %}
+<script>
+  const askForm = document.getElementById('ask-form');
+  askForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const body = Object.fromEntries(new FormData(askForm).entries());
+    if (!body.topic) { notify('Choose what your question is about.', true); return; }
+    if (!body.subject.trim() || !body.message.trim()) { notify('Add a subject and your question.', true); return; }
+    const button = askForm.querySelector('button');
+    button.disabled = true;
+    const data = await send('/me/help', body);
+    button.disabled = false;
+    if (data) { notify(data.message || 'Sent'); setTimeout(() => window.location.reload(), 1300); }
+  });
+</script>
+{% endblock %}

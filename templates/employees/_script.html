@@ -1,0 +1,25 @@
+{# Toast and JSON POST helpers for the console's employee pages. #}
+<div id="fly-toast" role="status" aria-live="polite"></div>
+<script>
+  const flyToast = document.getElementById('fly-toast');
+  let flyToastTimer = null;
+  function notify(message, isError) {
+    flyToast.textContent = message;
+    flyToast.classList.toggle('err', Boolean(isError));
+    flyToast.classList.add('show');
+    clearTimeout(flyToastTimer);
+    flyToastTimer = setTimeout(() => flyToast.classList.remove('show'), 6500);
+  }
+  async function postJSON(url, body) {
+    try {
+      const response = await fetch(url, { method: 'POST', body: JSON.stringify(body || {}), headers: { 'Content-Type': 'application/json' } });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) { notify(data.error || 'That didn’t work.', true); return null; }
+      return data;
+    } catch (err) {
+      notify('Could not reach the backend.', true);
+      return null;
+    }
+  }
+  function reloadSoon(ms) { setTimeout(() => window.location.reload(), ms || 1300); }
+</script>

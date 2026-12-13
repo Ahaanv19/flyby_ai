@@ -1,0 +1,61 @@
+{% extends "portal/base.html" %}
+{% block title %}Goals and evaluations{% endblock %}
+{% block style %}
+    .goals { list-style: none; margin: 0; padding: 0; }
+    .goals li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; padding: 11px 0; border-top: 1px solid var(--line); }
+    .goals li:first-child { border-top: 0; }
+    .goals .t { font-weight: 600; font-size: 14px; }
+    .goals .d { grid-column: 1 / -1; margin: 0; font-size: 14px; color: var(--ink-2); white-space: pre-line; }
+    .pill.met { color: var(--ok); background: var(--ok-bg); }
+    .pill.in_progress { color: #1E4FA8; background: #E3ECFB; }
+    .pill.not_started { color: var(--muted); background: #EEF0F3; }
+    .people { display: flex; flex-wrap: wrap; gap: 6px 28px; margin: 0 0 16px; font-size: 14px; }
+    .people dt { font-size: 13px; color: var(--muted); }
+    .people dd { margin: 0; font-weight: 600; }
+{% endblock %}
+{% block main %}
+  <h1>Goals and evaluations</h1>
+  <p class="lede">What you're working toward and how it's going. Goals are set with you, and evaluations show here
+     once they're shared with you, ready to print or save as a PDF.</p>
+  {% if supervisor or mentor %}
+  <dl class="people">
+    {% if supervisor %}<div><dt>Supervisor</dt><dd>{{ supervisor }}</dd></div>{% endif %}
+    {% if mentor %}<div><dt>Mentor</dt><dd>{{ mentor.name }}</dd></div>{% endif %}
+  </dl>
+  {% endif %}
+
+  <section class="card" aria-labelledby="goals-h">
+    <h2 id="goals-h">Learning goals{% if goals %} <span class="muted small">{{ goals|selectattr('status', 'equalto', 'met')|list|length }} of {{ goals|length }} met</span>{% endif %}</h2>
+    <div class="in">
+      {% if goals %}
+      <ul class="goals">
+        {% for g in goals %}
+        <li><span class="t">{{ g.title }}</span><span class="pill {{ g.status }}">{{ g.statusLabel }}</span>
+          {% if g.detail %}<p class="d">{{ g.detail }}</p>{% endif %}</li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="empty">No goals yet. Your supervisor adds them here.</p>
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="card" aria-labelledby="evals-h">
+    <h2 id="evals-h">Evaluations</h2>
+    <div class="in scroll">
+      {% if evaluations %}
+      <table class="list">
+        <thead><tr><th>Evaluation</th><th>Period</th><th>By</th><th>Shared</th><th></th></tr></thead>
+        <tbody>
+          {% for ev in evaluations %}
+          <tr><td>{{ ev.label }}</td><td>{{ ev.period or '—' }}</td><td>{{ ev.evaluator or '—' }}</td><td>{{ ev.sharedOn }}</td>
+              <td class="num"><a class="btn quiet small" href="/me/evaluations/{{ ev.id }}">Open</a></td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <p class="empty">No evaluations yet. They show here once your supervisor shares them, and you'll get an email.</p>
+      {% endif %}
+    </div>
+  </section>
+{% endblock %}

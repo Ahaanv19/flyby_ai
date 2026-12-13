@@ -1,0 +1,330 @@
+"""
+Flyby AI — the company profile's HR features (UCPath-style), all in NEW tables.
+
+Nothing here alters ``interns``, ``sso_accounts``, ``timecards`` or
+``intern_hours``: every table below is made by ``db.create_all()`` on startup
+and only ever points at an employee by their ``interns.id``.
+
+``employee_details``: one row per employee, made the first time they save it:
+preferred name, pronouns, phone, mailing address and emergency contact (they
+edit these), plus their mentor (an admin sets that).
+
+``time_off``: requests for days off (first and last day, type, note). Pending
+until an admin approves or denies it; the employee can cancel one.
+
+``learning_goals``: what an employee is working toward, set by an admin, each
+with a status (not started, in progress, met).
+
+``evaluations``: midpoint, final and check-in evaluations an admin writes.
+Drafts stay with the admins; a shared one shows on the employee's profile.
+
+``help_requests``: questions an employee asks from their profile, and the answer.
+
+``announcements`` / ``announcement_reads``: notices to everyone on the
+Employees list, and who's read each.
+
+``policies`` / ``policy_acks``: company policies and who accepted which
+version. Editing a policy's text makes a new version that everyone accepts again.
+A policy is for everyone on the list, or for interns only (every row that
+isn't an admin's), so cofounders aren't asked to accept internship terms.
+"""
+
+import json
+
+from sqlalchemy import inspect, text as sql_text
+
+from __init__ import db
+from model.base import iso, new_uuid, utcnow
+
+TIME_OFF_KINDS = ("Vacation", "Sick", "School", "Personal", "Other")
+GOAL_STATUSES = {"not_started": "Not started", "in_progress": "In progress", "met": "Met"}
+EVALUATION_KINDS = {"midpoint": "Midpoint evaluation", "final": "Final evaluation", "check_in": "Check-in"}
+EVALUATION_AREAS = (("quality", "Quality of work"), ("communication", "Communication"), ("initiative", "Initiative"),
+                    ("reliability", "Reliability"), ("learning", "Learning and growth"))
+RATING_LABELS = {1: "Needs improvement", 2: "Developing", 3: "Meets expectations", 4: "Exceeds expectations",
+                 5: "Outstanding"}
+HELP_TOPICS = ("Hours and timecard", "Time off", "Documents and letters", "Portal and sign-in", "Other")
+NO_MENTOR = "none"          # employee_details._mentor_id when an admin chose "No mentor"
+POLICY_AUDIENCES = {"everyone": "Everyone", "interns": "Interns only"}   # interns = every row that isn't an admin's
+
+
+class EmployeeDetails(db.Model):
+    """Contact and emergency information an employee keeps up to date, and their mentor."""
+    __tablename__ = 'employee_details'
+
+    _intern_id = db.Column(db.String(36), primary_key=True)
+    _preferred_name = db.Column(db.String(80), nullable=True)
+    _pronouns = db.Column(db.String(40), nullable=True)
+    _phone = db.Column(db.String(40), nullable=True)
+    _address = db.Column(db.String(300), nullable=True)
+    _emergency_name = db.Column(db.String(120), nullable=True)
+    _emergency_relationship = db.Column(db.String(60), nullable=True)
+    _emergency_phone = db.Column(db.String(40), nullable=True)
+    _emergency_email = db.Column(db.String(255), nullable=True)
+    # An admin's choice: an admin's interns.id, NO_MENTOR, or empty for the default mentor.
+    _mentor_id = db.Column(db.String(36), nullable=True)
+    _updated_at = db.Column(db.DateTime, nullable=True)
+
+    @staticmethod
+    def of(intern_id):
+        return db.session.get(EmployeeDetails, intern_id) if intern_id else None
+
+    @staticmethod
+    def get_or_new(intern_id):
+        row = EmployeeDetails.of(intern_id)
+        if row is None:
+            row = EmployeeDetails(_intern_id=intern_id)
+            db.session.add(row)
+        return row
+
+    @property
+    def has_contact(self):
+        return bool((self._phone or "").strip() and (self._address or "").strip())
+
+    @property
+    def has_emergency(self):
+        return bool((self._emergency_name or "").strip() and (self._emergency_phone or "").strip())
+
+    def read(self):
+        return {
+            "preferredName": self._preferred_name or "", "pronouns": self._pronouns or "", "phone": self._phone or "",
+            "address": self._address or "", "emergencyName": self._emergency_name or "",
+            "emergencyRelationship": self._emergency_relationship or "", "emergencyPhone": self._emergency_phone or "",
+            "emergencyEmail": self._emergency_email or "", "updatedAt": iso(self._updated_at),
+        }
+
+
+class TimeOff(db.Model):
+    """A request for one or more days off."""
+    __tablename__ = 'time_off'
+    PENDING, APPROVED, DENIED, CANCELLED = "pending", "approved", "denied", "cancelled"
+
+    id = db.Column(db.String(36), primary_key=True, default=new_uuid)
+    _intern_id = db.Column(db.String(36), nullable=False, index=True)
+    _first_day = db.Column(db.Date, nullable=False)
+    _last_day = db.Column(db.Date, nullable=False)
+    _kind = db.Column(db.String(20), nullable=False, default="Personal")
+    _note = db.Column(db.String(500), nullable=True)
+    _status = db.Column(db.String(12), nullable=False, default=PENDING)
+    _created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+    _decided_by = db.Column(db.String(36), nullable=True)
+    _decided_by_name = db.Column(db.String(120), nullable=True)
+    _decided_at = db.Column(db.DateTime, nullable=True)
+    _decision_note = db.Column(db.String(500), nullable=True)
+    _notify_error = db.Column(db.String(255), nullable=True)
+
+    @property
+    def days(self):
+        return (self._last_day - self._first_day).days + 1
+
+    def covers(self, day):
+        return self._first_day <= day <= self._last_day
+
+
+class LearningGoal(db.Model):
+    """Something an employee is working toward, set by an admin."""
+    __tablename__ = 'learning_goals'
+
+    id = db.Column(db.String(36), primary_key=True, default=new_uuid)
+    _intern_id = db.Column(db.String(36), nullable=False, index=True)
+    _title = db.Column(db.String(160), nullable=False)
+    _detail = db.Column(db.String(1000), nullable=True)
+    _status = db.Column(db.String(12), nullable=False, default="not_started")
+    _created_by = db.Column(db.String(36), nullable=True)
+    _created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+    _updated_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+
+    def read(self):
+        return {"id": self.id, "title": self._title, "detail": self._detail or "", "status": self._status,
+                "statusLabel": GOAL_STATUSES.get(self._status, self._status)}
+
+
+class Evaluation(db.Model):
+    """A written evaluation. Only shared ones are visible to the employee."""
+    __tablename__ = 'evaluations'
+
+    id = db.Column(db.String(36), primary_key=True, default=new_uuid)
+    _intern_id = db.Column(db.String(36), nullable=False, index=True)
+    _kind = db.Column(db.String(20), nullable=False, default="check_in")
+    _period = db.Column(db.String(80), nullable=True)
+    _ratings = db.Column(db.Text, nullable=True)            # JSON {area: 1-5}
+    _strengths = db.Column(db.Text, nullable=True)
+    _growth = db.Column(db.Text, nullable=True)
+    _comments = db.Column(db.Text, nullable=True)
+    _evaluator_name = db.Column(db.String(120), nullable=True)
+    _created_by = db.Column(db.String(36), nullable=True)
+    _created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+    _updated_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+    _shared_at = db.Column(db.DateTime, nullable=True)
+    _email_error = db.Column(db.String(255), nullable=True)
+
+    @property
+    def ratings(self):
+        try:
+            data = json.loads(self._ratings or "{}")
+        except ValueError:
+            return {}
+        return {key: int(value) for key, value in data.items()
+                if key in dict(EVALUATION_AREAS) and str(value).isdigit() and 1 <= int(value) <= 5}
+
+    @property
+    def kind_label(self):
+        return EVALUATION_KINDS.get(self._kind, "Evaluation")
+
+
+class HelpRequest(db.Model):
+    """A question an employee asked from their profile, and the answer."""
+    __tablename__ = 'help_requests'
+    OPEN, ANSWERED = "open", "answered"
+
+    id = db.Column(db.String(36), primary_key=True, default=new_uuid)
+    _intern_id = db.Column(db.String(36), nullable=False, index=True)
+    _topic = db.Column(db.String(40), nullable=False, default="Other")
+    _subject = db.Column(db.String(120), nullable=False)
+    _message = db.Column(db.Text, nullable=False)
+    _status = db.Column(db.String(12), nullable=False, default=OPEN)
+    _created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+    _notify_error = db.Column(db.String(255), nullable=True)
+    _answer = db.Column(db.Text, nullable=True)
+    _answered_by = db.Column(db.String(36), nullable=True)
+    _answered_by_name = db.Column(db.String(120), nullable=True)
+    _answered_at = db.Column(db.DateTime, nullable=True)
+    _answer_email_error = db.Column(db.String(255), nullable=True)
+
+
+class Announcement(db.Model):
+    """A notice to everyone on the Employees list."""
+    __tablename__ = 'announcements'
+
+    id = db.Column(db.String(36), primary_key=True, default=new_uuid)
+    _title = db.Column(db.String(120), nullable=False)
+    _body = db.Column(db.Text, nullable=False)
+    _created_by = db.Column(db.String(36), nullable=True)
+    _author_name = db.Column(db.String(120), nullable=True)
+    _created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+    _emailed = db.Column(db.Integer, nullable=False, default=0)
+    _email_failures = db.Column(db.Integer, nullable=False, default=0)
+
+
+class AnnouncementRead(db.Model):
+    __tablename__ = 'announcement_reads'
+    __table_args__ = (db.UniqueConstraint('_announcement_id', '_intern_id', name='uq_announcement_read'),)
+
+    id = db.Column(db.String(36), primary_key=True, default=new_uuid)
+    _announcement_id = db.Column(db.String(36), nullable=False, index=True)
+    _intern_id = db.Column(db.String(36), nullable=False, index=True)
+    _read_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+
+
+class Policy(db.Model):
+    """A company policy everyone on the Employees list reads and accepts."""
+    __tablename__ = 'policies'
+
+    id = db.Column(db.String(36), primary_key=True, default=new_uuid)
+    _title = db.Column(db.String(160), nullable=False)
+    _body = db.Column(db.Text, nullable=False)
+    _version = db.Column(db.Integer, nullable=False, default=1)
+    _active = db.Column(db.Boolean, nullable=False, default=True)
+    _audience = db.Column(db.String(16), nullable=False, default="everyone", server_default="everyone")
+    _created_by = db.Column(db.String(36), nullable=True)
+    _created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+    _updated_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+
+    @property
+    def audience(self):
+        return self._audience if self._audience in POLICY_AUDIENCES else "everyone"
+
+    @property
+    def audience_label(self):
+        return POLICY_AUDIENCES[self.audience]
+
+    def applies_to(self, intern):
+        """Is this policy for this person? Interns-only policies skip admins' rows."""
+        return self.audience != "interns" or not intern.is_admin_row
+
+    @staticmethod
+    def active():
+        return Policy.query.filter_by(_active=True).order_by(Policy._created_at).all()
+
+    @staticmethod
+    def active_for(intern):
+        return [policy for policy in Policy.active() if policy.applies_to(intern)]
+
+
+class PolicyAck(db.Model):
+    """Someone accepted one version of a policy. Kept for every version (the record)."""
+    __tablename__ = 'policy_acks'
+    __table_args__ = (db.UniqueConstraint('_policy_id', '_intern_id', '_version', name='uq_policy_ack'),)
+
+    id = db.Column(db.String(36), primary_key=True, default=new_uuid)
+    _policy_id = db.Column(db.String(36), nullable=False, index=True)
+    _intern_id = db.Column(db.String(36), nullable=False, index=True)
+    _version = db.Column(db.Integer, nullable=False)
+    _acked_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+    _ip = db.Column(db.String(64), nullable=True)
+
+
+def accepted_versions(intern_id):
+    """{policy id: highest version this person accepted}."""
+    out = {}
+    for ack in PolicyAck.query.filter_by(_intern_id=intern_id).all():
+        out[ack._policy_id] = max(out.get(ack._policy_id, 0), ack._version)
+    return out
+
+
+def policies_due(intern):
+    """Active policies for this person whose current version they haven't accepted."""
+    accepted = accepted_versions(intern.id)
+    return [policy for policy in Policy.active_for(intern) if accepted.get(policy.id, 0) < policy._version]
+
+
+def unread_announcements(intern_id):
+    read = {row._announcement_id for row in AnnouncementRead.query.filter_by(_intern_id=intern_id).all()}
+    return [a for a in Announcement.query.order_by(Announcement._created_at.desc()).all() if a.id not in read]
+
+
+def paragraphs(text):
+    """Text split into paragraphs (blank lines) of lines, for templates to show safely."""
+    blocks, current = [], []
+    for line in (text or "").replace("\r\n", "\n").split("\n"):
+        if line.strip():
+            current.append(line.rstrip())
+        elif current:
+            blocks.append(current)
+            current = []
+    if current:
+        blocks.append(current)
+    return blocks
+
+
+def text_blocks(text):
+    """paragraphs(), with each run of lines that start with "- " shown as a bulleted list."""
+    out = []
+    for lines in paragraphs(text):
+        run, bullets = [], False
+        for line in lines:
+            is_bullet = line.lstrip().startswith("- ")
+            if run and is_bullet != bullets:
+                out.append({"list": bullets, "lines": run})
+                run = []
+            bullets = is_bullet
+            run.append(line.lstrip()[2:].strip() if is_bullet else line)
+        if run:
+            out.append({"list": bullets, "lines": run})
+    return out
+
+
+def ensurePeopleColumns():
+    """Add columns these tables gained after they were first made (create_all never adds a column)."""
+    added = {"policies": {"_audience": "VARCHAR(16) NOT NULL DEFAULT 'everyone'"}}
+    inspector = inspect(db.engine)
+    tables = set(inspector.get_table_names())
+    for table, columns in added.items():
+        if table not in tables:
+            continue  # create_all builds it with every column
+        existing = {column["name"] for column in inspector.get_columns(table)}
+        for name, sql_type in columns.items():
+            if name not in existing:
+                with db.engine.begin() as connection:
+                    connection.execute(sql_text(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}"))
+                print(f"Added column {table}.{name}")

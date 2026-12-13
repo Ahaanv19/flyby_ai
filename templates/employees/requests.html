@@ -1,0 +1,118 @@
+{% extends "layouts/base.html" %}
+{% set project = "Employees" %}
+{# Time off waiting for a decision and questions waiting for an answer, from everyone (Flyby admins only). #}
+{% block style %}{% include "employees/_style.html" %}{% endblock %}
+
+{% block body %}
+<div class="fly-wrap">
+  <div class="fly-head">
+    <div>
+      <h1>Requests</h1>
+      <p>Time off and questions from everyone on the Employees list. Deciding or answering emails them, and it shows
+         on their company profile. Any admin can decide, for anyone.</p>
+    </div>
+  </div>
+{% set section = 'requests' %}
+{% include "employees/_subnav.html" %}
+
+  <div class="fly-grid2">
+    <section class="fly-panel fly-box" aria-labelledby="off-h">
+      <h2 id="off-h">Time off waiting <span class="fly-dim">{{ pending|length }}</span></h2>
+      {% if pending %}
+      <ul class="fly-items">
+        {% for t in pending %}
+        <li>
+          <div class="top"><a class="t" href="/employees/{{ t.employeeId }}/manage" style="color:inherit">{{ t.employee }}</a><span>{{ t.range }}</span>
+            <span class="fly-dim">{{ t.daysText }} · {{ t.kind }} · asked {{ t.requestedOn }}</span></div>
+          {% if t.note %}<div class="msg">“{{ t.note }}”</div>{% endif %}
+          {% if t.notifyError %}<div class="fly-dim">The email to you didn't send: {{ t.notifyError }}</div>{% endif %}
+          <div class="ops">
+            <input class="fly-field" style="flex:1 1 14rem;width:auto" maxlength="500" placeholder="Note to {{ t.employee.split()[0] }} (optional)" aria-label="Note to {{ t.employee }}" data-note-for="{{ t.id }}">
+            <button class="fly-act small approve" type="button" data-decide="{{ t.id }}" data-decision="approve" data-who="{{ t.employee }}" data-range="{{ t.range }}">Approve</button>
+            <button class="fly-act small danger" type="button" data-decide="{{ t.id }}" data-decision="deny" data-who="{{ t.employee }}" data-range="{{ t.range }}">Deny</button>
+          </div>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="fly-empty">Nothing waiting.</p>{% endif %}
+    </section>
+
+    <section class="fly-panel fly-box" aria-labelledby="q-h">
+      <h2 id="q-h">Questions waiting <span class="fly-dim">{{ open_questions|length }}</span></h2>
+      {% if open_questions %}
+      <ul class="fly-items">
+        {% for q in open_questions %}
+        <li id="q-{{ q.id }}">
+          <div class="top"><a class="t" href="/employees/{{ q.employeeId }}/manage" style="color:inherit">{{ q.employee }}</a><span class="t">{{ q.subject }}</span>
+            <span class="fly-dim">{{ q.topic }} · {{ q.askedOn }}</span></div>
+          <div class="msg">{% for para in q.paragraphs %}<p>{% for line in para %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</p>{% endfor %}</div>
+          <form class="fly-form answer-form" data-q="{{ q.id }}" data-who="{{ q.employee }}" style="margin-top:.5rem">
+            <textarea class="fly-field" name="answer" maxlength="5000" rows="3" placeholder="Your answer. It's emailed to {{ q.employee.split()[0] }} and shows on their profile." aria-label="Answer to {{ q.employee }}" required></textarea>
+            <div class="actions"><button class="fly-act primary small" type="submit">Send answer</button>
+              <a class="fly-dim" href="mailto:{{ q.email }}?subject={{ ('Re: ' ~ q.subject) | urlencode }}">or reply by email</a></div>
+          </form>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="fly-empty">No open questions.</p>{% endif %}
+    </section>
+  </div>
+
+  <div class="fly-grid2" style="margin-top:1rem">
+    <section class="fly-panel fly-box" aria-labelledby="off2-h">
+      <h2 id="off2-h">Recent time off decisions</h2>
+      {% if decided %}
+      <ul class="fly-items">
+        {% for t in decided %}
+        <li><div class="top"><span class="t">{{ t.employee }}</span><span>{{ t.range }}</span><span class="fly-dim">{{ t.kind }}</span>
+          {% if t.status == 'approved' %}<span class="fly-tag ok">Approved</span>{% elif t.status == 'denied' %}<span class="fly-tag bad">Denied</span>{% else %}<span class="fly-tag off">Cancelled</span>{% endif %}</div>
+          {% if t.decidedOn %}<div class="fly-dim" style="margin-top:.25rem">{{ t.decidedBy }} · {{ t.decidedOn }}{% if t.decisionNote %} · “{{ t.decisionNote }}”{% endif %}{% if t.notifyError %} · <span class="fly-bad">email not sent</span>{% endif %}</div>{% endif %}</li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="fly-empty">None yet.</p>{% endif %}
+    </section>
+
+    <section class="fly-panel fly-box" aria-labelledby="q2-h">
+      <h2 id="q2-h">Recently answered</h2>
+      {% if answered %}
+      <ul class="fly-items">
+        {% for q in answered %}
+        <li id="q-{{ q.id }}"><div class="top"><span class="t">{{ q.employee }}</span><span>{{ q.subject }}</span><span class="fly-dim">{{ q.answeredBy }} · {{ q.answeredOn }}</span>
+          {% if q.answerEmailError %}<span class="fly-bad">email not sent</span>{% endif %}</div>
+          <div class="reply">{% for para in q.answer %}<p>{% for line in para %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</p>{% endfor %}</div>
+          <details class="edit" style="margin-top:.4rem"><summary class="fly-dim" style="cursor:pointer">Change the answer</summary>
+            <form class="fly-form answer-form" data-q="{{ q.id }}" data-who="{{ q.employee }}" data-again="yes" style="margin-top:.5rem">
+              <textarea class="fly-field" name="answer" maxlength="5000" rows="3" aria-label="New answer to {{ q.employee }}" required>{{ q.answerText }}</textarea>
+              <div class="actions"><button class="fly-act small" type="submit">Send updated answer</button></div>
+            </form></details></li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="fly-empty">None yet.</p>{% endif %}
+    </section>
+  </div>
+</div>
+
+{% include "employees/_script.html" %}
+<script>
+  document.querySelectorAll('[data-decide]').forEach((button) => button.addEventListener('click', async () => {
+    const { decide, decision, who, range } = button.dataset;
+    const note = document.querySelector(`[data-note-for="${decide}"]`).value.trim();
+    const verb = decision === 'approve' ? 'Approve' : 'Deny';
+    if (!confirm(`${verb} ${who}'s time off (${range})? They get an email.`)) return;
+    button.closest('.ops').querySelectorAll('button').forEach((b) => { b.disabled = true; });
+    const data = await postJSON(`/employees/time-off/${decide}/decide`, { decision, note });
+    if (data) { notify(data.message, data.emailed === false); reloadSoon(1600); }
+    else button.closest('.ops').querySelectorAll('button').forEach((b) => { b.disabled = false; });
+  }));
+  document.querySelectorAll('.answer-form').forEach((form) => form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const answer = form.elements['answer'].value.trim();
+    if (!answer) { notify('Write your answer first.', true); return; }
+    if (!confirm(`Send this ${form.dataset.again ? 'updated ' : ''}answer to ${form.dataset.who}? They get an email.`)) return;
+    const button = form.querySelector('button');
+    button.disabled = true;
+    const data = await postJSON(`/employees/questions/${form.dataset.q}/answer`, { answer });
+    if (data) { notify(data.message, data.emailed === false); reloadSoon(1600); } else button.disabled = false;
+  }));
+</script>
+{% endblock %}

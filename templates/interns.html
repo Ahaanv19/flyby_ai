@@ -160,6 +160,14 @@
   .fly-card-days .d { color: var(--fly-muted); font-weight: 700; }
   .fly-card-days .h { text-align: right; font-weight: 700; color: #e0edff; }
 
+  .fly-subnav { display: flex; flex-wrap: wrap; gap: .35rem; margin: -.6rem 0 1.4rem; padding-bottom: .9rem; border-bottom: 1px solid var(--fly-border); }
+  .fly-subnav a { padding: .4rem .8rem; border-radius: 7px; font-size: .86rem; font-weight: 700; color: var(--fly-muted); text-decoration: none; }
+  .fly-subnav a:hover { color: var(--fly-text); background: rgba(255, 255, 255, .05); }
+  .fly-subnav a[aria-current="page"] { color: var(--fly-text); background: rgba(255, 255, 255, .08); }
+  .fly-subnav .n { display: inline-block; min-width: 1.2rem; margin-left: .3rem; padding: 0 .3rem; border-radius: 6px; font-size: .72rem;
+                   text-align: center; color: #0b1220; background: #fbbf24; }
+  .fly-pending-banner a { color: #fde68a; }
+
   #fly-toast {
     position: fixed; bottom: 1.4rem; left: 50%; transform: translateX(-50%) translateY(1.5rem);
     padding: .8rem 1.2rem; border-radius: 12px; max-width: min(92vw, 600px);
@@ -183,6 +191,7 @@
                 <div class="nm">{{ e.name }} <span class="fly-chip {{ chip_class }}">{{ chip or e.role }}</span>{% if e.id == own_row_id %} <span class="fly-dim">(you)</span>{% endif %}</div>
                 <div class="em">{{ e.email }}</div>
                 <div><span class="fly-id-label">Flyby ID</span><span class="fly-id">{{ e.flybyId or '—' }}</span></div>
+                <div class="fly-start"><a class="fly-linkish" href="{{ url_for('employees_manage', intern_id=e.id) }}" title="Contact and emergency details, mentor, goals, evaluations, time off and questions">View record</a></div>
                 <div class="fly-start">
                   {% if e.startedOn %}Starts <b>{{ e.startedOn }}</b>{% else %}<span class="fly-wait" style="font-weight:600">No start date</span>{% endif %}
                   <button class="fly-linkish" type="button" onclick="toggleStart('{{ e.id }}')">{{ 'Change' if e.startedOn else 'Set start date' }}</button>
@@ -254,6 +263,18 @@
          made in Google Admin.</p>
     </div>
   </div>
+
+{% set section = 'list' %}
+{% include "employees/_subnav.html" %}
+
+  {% if counts and (counts.timeOff or counts.questions) %}
+  <div class="fly-pending-banner" role="status">
+    {% if counts.timeOff %}<span class="fly-count-big">{{ counts.timeOff }}</span> time off request{{ '' if counts.timeOff == 1 else 's' }}{% endif %}
+    {% if counts.timeOff and counts.questions %} and {% endif %}
+    {% if counts.questions %}<span class="fly-count-big">{{ counts.questions }}</span> question{{ '' if counts.questions == 1 else 's' }}{% endif %}
+    waiting. <a href="/employees/requests">Open Requests</a>
+  </div>
+  {% endif %}
 
   {% if pending_total %}
   <div class="fly-pending-banner" role="status">

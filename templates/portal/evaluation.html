@@ -1,0 +1,21 @@
+{% extends "portal/base.html" %}
+{% block title %}{{ evaluation.label }}{% endblock %}
+{% block style %}
+    .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-bottom: 16px; }
+{% include "portal/_evaluation_css.html" %}
+    @media print {
+      @page { size: letter portrait; margin: .6in; }
+      html, body { background: #fff !important; min-height: 0; }
+      header.top, nav.pages, section.me, main > h1, .tools, footer.foot, #toast { display: none !important; }
+      .wrap.page { display: block; width: auto; margin: 0; padding: 0; }
+      .sheet { max-width: none; padding: 0; border: 0; }
+    }
+{% endblock %}
+{% block main %}
+  <h1>{{ evaluation.label }}</h1>
+  <div class="tools">
+    <button class="btn" type="button" onclick="window.print()">Print or save as PDF</button>
+    <a class="btn quiet" href="/me/goals">Back to goals</a>
+  </div>
+{% include "portal/_evaluation_body.html" %}
+{% endblock %}

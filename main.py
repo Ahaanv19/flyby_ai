@@ -81,6 +81,10 @@ from model.billing import BillingCharge, BillingInvoice  # noqa: F401  (tables m
 from model.intern import (ADMIN_ROLE, DEFAULT_ROLE, MAX_WEEK, UNDATED_WEEKS, Intern, InternCertificate,
                           InternHours, ensureInternColumns, format_hours, new_flyby_id)
 from model.timecard import Timecard
+from model.people import (EVALUATION_AREAS, EVALUATION_KINDS, GOAL_STATUSES, HELP_TOPICS, NO_MENTOR, POLICY_AUDIENCES,
+                          RATING_LABELS, TIME_OFF_KINDS, Announcement, AnnouncementRead, EmployeeDetails, Evaluation,
+                          HelpRequest, LearningGoal, Policy, PolicyAck, TimeOff, accepted_versions, ensurePeopleColumns,
+                          paragraphs, policies_due, text_blocks, unread_announcements)
 
 # database Initialization functions
 from model.user import User, Profile, ensureProfileColumns, initUsers
@@ -765,7 +769,8 @@ def employees_console():
     return render_template("interns.html", employees=[row for row in rows if not row["isAdmin"]],
                            admins=[row for row in rows if row["isAdmin"]], max_week=MAX_WEEK,
                            pending_total=sum(len(row["pending"]) for row in rows), sso_domain=sso_domain(),
-                           claim_days=CLAIM_DAYS, own_row_id=own.id if own else None, stats=_system_stats())
+                           claim_days=CLAIM_DAYS, own_row_id=own.id if own else None, stats=_system_stats(),
+                           counts=_console_counts())
 
 
 @app.route('/employees', methods=['POST'])
@@ -1361,9 +1366,17 @@ def _person_view(account, employee, is_admin):
     if photo is None and is_admin:
         profile = current_user.profile if getattr(current_user, "is_authenticated", False) else None
         photo = profile.avatar_url if profile and profile.avatar_url else None
+    preferred = pronouns = None
+    try:
+        extra = EmployeeDetails.of(employee.id)
+        preferred, pronouns = (extra._preferred_name, extra._pronouns) if extra else (None, None)
+    except Exception as error:  # noqa: BLE001 — never let the new details keep a profile page from opening
+        db.session.rollback()
+        app.logger.warning("employee details unavailable: %s", error)
     return {"name": name, "firstName": name.split()[0] if name else "", "initials": initials, "role": employee.role,
             "flybyId": employee._flyby_id, "photo": photo, "hasOwnPhoto": has_photo,
-            "isAdmin": is_admin, "portalId": account._portal_id if account else None}
+            "isAdmin": is_admin, "portalId": account._portal_id if account else None,
+            "preferredName": preferred, "pronouns": pronouns}
 
 
 def _viewing_as(employee):
@@ -1374,8 +1387,14 @@ def _viewing_as(employee):
 def _render_portal(template, account, employee, is_admin, **context):
     from api.sso_portal import domain as sso_domain
     viewing_as = {"viewer": current_user.name or current_user.uid} if _viewing_as(employee) else None
+    nav = {"policiesDue": 0, "unread": 0}
+    try:
+        nav = {"policiesDue": len(policies_due(employee)), "unread": len(unread_announcements(employee.id))}
+    except Exception as error:  # noqa: BLE001 — the tab counts are a nicety; the page opens without them
+        db.session.rollback()
+        app.logger.warning("profile tab counts unavailable: %s", error)
     page = render_template(template, person=_person_view(account, employee, is_admin), sso_domain=sso_domain(),
-                           viewing_as=viewing_as, **context)
+                           viewing_as=viewing_as, nav=nav, **context)
     return _profile_response(app.make_response(page))
 
 
@@ -1425,7 +1444,7 @@ def employee_profile():
     return _render_portal("portal/profile.html", account, employee, is_admin, active="profile", details=details,
                           hours=_hours_summary(employee), certificates=certificates,
                           supervisor=_supervisor_for(account, employee), supervisor_email=SUPERVISOR_EMAIL,
-                          admin_onboarding=ADMIN_ONBOARDING_LABEL)
+                          admin_onboarding=ADMIN_ONBOARDING_LABEL, extras=_profile_extras(account, employee))
 
 
 # Code 39 (any barcode scanner reads it): nine bars and spaces per character, three of them wide.
@@ -1547,6 +1566,7 @@ def employee_timecard():
         "future": [bool(dates and day > today) for day in (dates or [None] * 7)],
         "todayIndex": next((index for index, day in enumerate(dates or []) if day == today), None),
         "needsPhoto": not _has_photo(employee),
+        "timeOff": _time_off_marks(employee, dates),
     }
     return _render_portal("portal/timecard.html", account, employee, is_admin, active="timecard", card=card,
                           weeks=list(states.values()), current_week=current, last_week=len(states), max_note=MAX_NOTE,
@@ -1855,6 +1875,1296 @@ def employee_logout():
     if getattr(current_user, "is_authenticated", False):
         logout_user()
     return forget(redirect('/sso/console'))
+
+
+# ---------------------------------------------------------------------------
+# Company profile, UCPath-style (model/people.py)
+#
+# Contact and emergency details, an onboarding checklist, time off, hours
+# history with a printable statement, learning goals and evaluations, a
+# mentor, questions for an admin, announcements and a policy library.
+# Everything lives in NEW tables: nothing here changes an employee row, a
+# portal login, a timecard or approved hours. Employees use these from
+# /me/...; admins manage them from the console (/employees/...).
+# ---------------------------------------------------------------------------
+
+MENTOR_EMAIL = os.getenv("MENTOR_EMAIL", "julia@flybyai.net")   # employees' mentor unless an admin picks someone else
+TIME_OFF_MAX_DAYS = 60          # the longest single request
+TIME_OFF_PAST_DAYS = 60         # how far back a day off can still be logged
+PROFILE_ACTION_LIMIT = "30 per minute; 300 per day"
+
+
+class _Invalid(ValueError):
+    """A value that can't be saved. The message is shown as is."""
+
+
+def _json_body():
+    return request.get_json(silent=True) if request.is_json else None
+
+
+def _field(body, key, limit, label, required=False, multiline=False):
+    """A text field from a JSON body, trimmed (and on one line unless multiline). Raises _Invalid."""
+    raw = body.get(key)
+    value = "" if raw is None else str(raw)
+    value = value.replace("\r\n", "\n").strip()
+    if not multiline:
+        value = " ".join(value.split())
+    if required and not value:
+        raise _Invalid(f"Enter {label}.")
+    if len(value) > limit:
+        raise _Invalid(f"Keep {label} under {limit} characters.")
+    return value or None
+
+
+def _day_field(body, key, label):
+    from datetime import date as _date
+    text = str(body.get(key) or "").strip()
+    if not text:
+        raise _Invalid(f"Choose {label}.")
+    try:
+        value = _date.fromisoformat(text)
+    except ValueError:
+        raise _Invalid(f"Choose {label} as a date.") from None
+    if not 2020 <= value.year <= 2100:
+        raise _Invalid(f"Choose a real date for {label}.")
+    return value
+
+
+def _range_text(first, last):
+    """'Mon, Mar 1, 2027', 'Mar 1 – Mar 5, 2027' or 'Dec 30, 2026 – Jan 2, 2027'."""
+    if first == last:
+        return f"{first:%a}, {first:%b} {first.day}, {first.year}"
+    if first.year == last.year:
+        return f"{first:%b} {first.day} – {last:%b} {last.day}, {last.year}"
+    return f"{first:%b} {first.day}, {first.year} – {last:%b} {last.day}, {last.year}"
+
+
+def _days_text(days):
+    return f"{days} day" if days == 1 else f"{days} days"
+
+
+def _portal_page():
+    """((account, employee, is_admin), None) for a company-profile page, or (None, the response to send)."""
+    account, employee, is_admin = _portal_person()
+    if account is None and employee is None and not is_admin:
+        return None, _portal_signed_out()
+    if employee is None:
+        return None, _no_profile_page()
+    return (account, employee, is_admin), None
+
+
+def _profile_post():
+    """A company-profile action: ((account, employee, is_admin), JSON body, None), or (None, None, error response)."""
+    person, error = _portal_post_guard()
+    if error:
+        return None, None, error
+    body = _json_body()
+    if body is None:
+        return None, None, (jsonify({'error': 'Request refused.'}), 403)
+    return person, body, None
+
+
+def _console_post():
+    """The JSON body of a console action: (body, None), or (None, error response) if cross-site or not JSON."""
+    if not _same_origin():
+        return None, (jsonify({'error': 'Request refused.'}), 403)
+    body = _json_body()
+    if body is None:
+        return None, (jsonify({'error': 'Request refused.'}), 403)
+    return body, None
+
+
+def _actor_name():
+    """The signed-in admin's name as employees know it (their Employees-page row, if they have one)."""
+    own = _own_employee_row()
+    return (own._name if own else None) or current_user.name or current_user.uid
+
+
+def _send_people_email(to, built, kind, reply_to=INTERN_REPLY_TO):
+    """Send one of the company-profile emails now. Returns (ok, problem or None)."""
+    from api import mailer
+    subject, text, html = built
+    ok, problem = mailer.send_now(to, subject, text, html, kind=kind, reply_to=reply_to)
+    return ok, (None if ok else (problem or "The email couldn't be sent.")[:255])
+
+
+def _site(path):
+    from api.sso_portal import _base_url
+    return f"{_base_url()}{path}"
+
+
+# --- mentor ------------------------------------------------------------------------
+
+def _row_addresses(row):
+    account = row.portal_account()
+    return {address.strip().lower() for address in (row._email, account._google_email if account else None) if address}
+
+
+def _admin_rows():
+    return [row for row in Intern.query.order_by(Intern._name).all() if row.is_admin_row]
+
+
+def _mentor_for(employee, details=None):
+    """Who mentors this person: the admin chosen on their record; otherwise, for employees (not admins),
+    the admin whose address is MENTOR_EMAIL."""
+    choice = details._mentor_id if details else None
+    if choice == NO_MENTOR:
+        return None
+    if choice:
+        row = db.session.get(Intern, choice)
+        return row if row is not None and row.id != employee.id and row.is_admin_row else None
+    if employee.is_admin_row or not MENTOR_EMAIL.strip():
+        return None
+    wanted = MENTOR_EMAIL.strip().lower()
+    return next((row for row in _admin_rows() if row.id != employee.id and wanted in _row_addresses(row)), None)
+
+
+def _mentor_view(row):
+    if row is None:
+        return None
+    account = row.portal_account()
+    return {"name": row._name, "email": account._google_email if account and account._google_email else row._email}
+
+
+# --- views ---------------------------------------------------------------------------
+
+def _announcement_view(item, unread=False):
+    return {"id": item.id, "title": item._title, "paragraphs": paragraphs(item._body), "author": item._author_name,
+            "postedOn": _local_date(item._created_at), "unread": unread}
+
+
+def _time_off_view(item, employee=None):
+    today = _local_today()
+    view = {"id": item.id, "range": _range_text(item._first_day, item._last_day), "days": item.days,
+            "daysText": _days_text(item.days), "kind": item._kind, "note": item._note, "status": item._status,
+            "requestedOn": _local_date(item._created_at),
+            "decidedOn": _local_date(item._decided_at) if item._decided_at else None,
+            "decidedBy": item._decided_by_name, "decisionNote": item._decision_note, "notifyError": item._notify_error,
+            "cancellable": item._status == TimeOff.PENDING or (item._status == TimeOff.APPROVED
+                                                               and item._last_day >= today)}
+    if employee is not None:
+        view.update({"employee": employee._name, "employeeId": employee.id, "email": employee._email})
+    return view
+
+
+def _question_view(item, employee=None):
+    view = {"id": item.id, "topic": item._topic, "subject": item._subject, "paragraphs": paragraphs(item._message),
+            "status": item._status, "askedOn": _local_date(item._created_at), "notifyError": item._notify_error,
+            "answer": paragraphs(item._answer), "answerText": item._answer or "", "answeredBy": item._answered_by_name,
+            "answeredOn": _local_date(item._answered_at) if item._answered_at else None,
+            "answerEmailError": item._answer_email_error}
+    if employee is not None:
+        view.update({"employee": employee._name, "employeeId": employee.id, "email": employee._email})
+    return view
+
+
+def _evaluation_view(item, employee):
+    ratings = item.ratings
+    return {
+        "id": item.id, "kind": item._kind, "label": item.kind_label, "period": item._period or "",
+        "ratings": [{"key": key, "area": area, "value": ratings.get(key), "text": RATING_LABELS.get(ratings.get(key))}
+                    for key, area in EVALUATION_AREAS],
+        "rated": bool(ratings), "strengths": paragraphs(item._strengths), "growth": paragraphs(item._growth),
+        "comments": paragraphs(item._comments),
+        "raw": {"strengths": item._strengths or "", "growth": item._growth or "", "comments": item._comments or ""},
+        "evaluator": item._evaluator_name, "writtenOn": _local_date(item._created_at),
+        "updatedOn": _local_date(item._updated_at), "sharedOn": _local_date(item._shared_at) if item._shared_at else None,
+        "employee": employee._name, "role": employee.role, "flybyId": employee._flyby_id, "emailError": item._email_error,
+    }
+
+
+def _goal_views(employee):
+    return [goal.read() for goal in LearningGoal.query.filter_by(_intern_id=employee.id)
+            .order_by(LearningGoal._created_at).all()]
+
+
+def _shared_evaluations(employee):
+    return (Evaluation.query.filter(Evaluation._intern_id == employee.id, Evaluation._shared_at.isnot(None))
+            .order_by(Evaluation._shared_at.desc()).all())
+
+
+def _onboarding_steps(account, employee, details, due):
+    """The checklist on the profile, each step ticked from what's actually on file."""
+    steps = [
+        {"label": "Set up your portal login", "done": bool(account and not account._setup_pending)},
+        {"label": "Upload your profile photo", "done": _has_photo(employee), "photo": True},
+        {"label": "Add your phone number and mailing address", "done": bool(details and details.has_contact),
+         "href": "/me/details"},
+        {"label": "Add an emergency contact", "done": bool(details and details.has_emergency), "href": "/me/details"},
+        {"label": "Flyby Google account linked", "done": bool(account and account._google_email),
+         "hint": "Your admin links it once it's made. You'll get an email."},
+    ]
+    if Policy.active_for(employee):
+        steps.append({"label": "Read and accept company policies", "done": not due, "href": "/me/policies"})
+    return steps
+
+
+def _profile_extras(account, employee):
+    """The new cards on the profile page, or None if they can't be read: the profile still opens as before."""
+    try:
+        details = EmployeeDetails.of(employee.id)
+        due = policies_due(employee)
+        unread = {item.id for item in unread_announcements(employee.id)}
+        latest = Announcement.query.order_by(Announcement._created_at.desc()).limit(3).all()
+        steps = _onboarding_steps(account, employee, details, due)
+        upcoming = (TimeOff.query.filter(TimeOff._intern_id == employee.id, TimeOff._last_day >= _local_today(),
+                                         TimeOff._status.in_((TimeOff.PENDING, TimeOff.APPROVED)))
+                    .order_by(TimeOff._first_day).limit(3).all())
+        return {
+            "contact": details.read() if details else None,
+            "mentor": _mentor_view(_mentor_for(employee, details)),
+            "steps": steps, "stepsDone": sum(1 for step in steps if step["done"]),
+            "announcements": [_announcement_view(item, item.id in unread) for item in latest],
+            "unreadCount": len(unread), "policiesDue": len(due),
+            "evaluations": [{"id": item.id, "label": item.kind_label, "period": item._period,
+                             "sharedOn": _local_date(item._shared_at)} for item in _shared_evaluations(employee)],
+            "timeOff": [_time_off_view(item) for item in upcoming],
+        }
+    except Exception as error:  # noqa: BLE001
+        db.session.rollback()
+        app.logger.warning("profile extras unavailable: %s", error)
+        return None
+
+
+def _time_off_marks(employee, dates):
+    """For each day of a timecard week: 'Time off', 'Time off requested' or None."""
+    if not dates:
+        return [None] * 7
+    try:
+        items = TimeOff.query.filter(TimeOff._intern_id == employee.id,
+                                     TimeOff._status.in_((TimeOff.PENDING, TimeOff.APPROVED)),
+                                     TimeOff._first_day <= dates[-1], TimeOff._last_day >= dates[0]).all()
+    except Exception as error:  # noqa: BLE001 — the timecard works without the marks
+        db.session.rollback()
+        app.logger.warning("time off marks unavailable: %s", error)
+        return [None] * len(dates)
+    marks = []
+    for day in dates:
+        hits = [item for item in items if item.covers(day)]
+        if any(item._status == TimeOff.APPROVED for item in hits):
+            marks.append("Time off")
+        else:
+            marks.append("Time off requested" if hits else None)
+    return marks
+
+
+# --- contact and emergency details -------------------------------------------------------
+
+DETAIL_FIELDS = (("preferredName", "_preferred_name", 80, "your preferred name"),
+                 ("pronouns", "_pronouns", 40, "your pronouns"),
+                 ("phone", "_phone", 40, "your phone number"),
+                 ("address", "_address", 300, "your mailing address"),
+                 ("emergencyName", "_emergency_name", 120, "your emergency contact's name"),
+                 ("emergencyRelationship", "_emergency_relationship", 60, "their relationship to you"),
+                 ("emergencyPhone", "_emergency_phone", 40, "your emergency contact's phone number"),
+                 ("emergencyEmail", "_emergency_email", 255, "your emergency contact's email"))
+
+
+def _phone_ok(value):
+    import re as _re
+    return value is None or bool(_re.fullmatch(r"[0-9+().\- xXext#]{7,40}", value)
+                                 and 7 <= sum(ch.isdigit() for ch in value) <= 20)
+
+
+@app.route('/me/details')
+def employee_details_page():
+    """Edit contact information and the emergency contact."""
+    person, response = _portal_page()
+    if response:
+        return response
+    account, employee, is_admin = person
+    details = EmployeeDetails.of(employee.id)
+    return _render_portal("portal/details.html", account, employee, is_admin, active="profile",
+                          contact=(details or EmployeeDetails()).read())
+
+
+@app.route('/me/details', methods=['POST'])
+@limiter.limit(PROFILE_ACTION_LIMIT)
+def employee_save_details():
+    import re as _re
+    from model.base import utcnow
+    person, body, error = _profile_post()
+    if error:
+        return error
+    _account, employee, _is_admin = person
+    try:
+        values = {attr: _field(body, key, limit, label, multiline=(key == "address"))
+                  for key, attr, limit, label in DETAIL_FIELDS}
+        if not _phone_ok(values["_phone"]):
+            raise _Invalid("Enter your phone number with its area code, like (555) 123-4567.")
+        if not _phone_ok(values["_emergency_phone"]):
+            raise _Invalid("Enter your emergency contact's phone number with its area code.")
+        email = values["_emergency_email"]
+        if email and not _re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+            raise _Invalid("Enter a valid email for your emergency contact, or leave it blank.")
+        if not values["_emergency_name"] and any(values[attr] for attr in
+                                                 ("_emergency_relationship", "_emergency_phone", "_emergency_email")):
+            raise _Invalid("Enter your emergency contact's name.")
+        if values["_emergency_name"] and not values["_emergency_phone"]:
+            raise _Invalid("Enter a phone number for your emergency contact.")
+    except _Invalid as problem:
+        return jsonify({'error': str(problem)}), 400
+    row = EmployeeDetails.get_or_new(employee.id)
+    for attr, value in values.items():
+        setattr(row, attr, value)
+    row._updated_at = utcnow()
+    db.session.commit()
+    return jsonify({'message': 'Your details are saved.'}), 200
+
+
+# --- time off ----------------------------------------------------------------------
+
+@app.route('/me/time-off')
+def employee_time_off():
+    """Ask for days off and see every request and its answer."""
+    person, response = _portal_page()
+    if response:
+        return response
+    account, employee, is_admin = person
+    items = TimeOff.query.filter_by(_intern_id=employee.id).order_by(TimeOff._first_day.desc()).all()
+    year = _local_today().year
+    return _render_portal("portal/time_off.html", account, employee, is_admin, active="timeoff",
+                          requests=[_time_off_view(item) for item in items], kinds=TIME_OFF_KINDS,
+                          today=_local_today().isoformat(), max_days=TIME_OFF_MAX_DAYS,
+                          approved_days=sum(item.days for item in items
+                                            if item._status == TimeOff.APPROVED and item._first_day.year == year),
+                          pending_count=sum(1 for item in items if item._status == TimeOff.PENDING), year=year)
+
+
+@app.route('/me/time-off', methods=['POST'])
+@limiter.limit("20 per hour; 60 per day")
+def employee_request_time_off():
+    from datetime import timedelta
+    from api.email_templates import time_off_requested
+    person, body, error = _profile_post()
+    if error:
+        return error
+    _account, employee, _is_admin = person
+    try:
+        first = _day_field(body, "firstDay", "the first day")
+        last = _day_field(body, "lastDay", "the last day") if str(body.get("lastDay") or "").strip() else first
+        kind = body.get("kind")
+        if kind not in TIME_OFF_KINDS:
+            raise _Invalid("Choose the type of time off.")
+        note = _field(body, "note", 500, "the note", multiline=True)
+    except _Invalid as problem:
+        return jsonify({'error': str(problem)}), 400
+    today = _local_today()
+    if last < first:
+        return jsonify({'error': "The last day can't be before the first day."}), 400
+    if (last - first).days + 1 > TIME_OFF_MAX_DAYS:
+        return jsonify({'error': f'Ask for at most {TIME_OFF_MAX_DAYS} days at a time.'}), 400
+    if first < today - timedelta(days=TIME_OFF_PAST_DAYS):
+        return jsonify({'error': f'Time off can be logged up to {TIME_OFF_PAST_DAYS} days back.'}), 400
+    if last > today + timedelta(days=366):
+        return jsonify({'error': 'Ask for time off within the next year.'}), 400
+    clash = TimeOff.query.filter(TimeOff._intern_id == employee.id,
+                                 TimeOff._status.in_((TimeOff.PENDING, TimeOff.APPROVED)),
+                                 TimeOff._first_day <= last, TimeOff._last_day >= first).first()
+    if clash is not None:
+        return jsonify({'error': f'You already asked for time off on some of these days '
+                                 f'({_range_text(clash._first_day, clash._last_day)}). Cancel that request to change it.'}), 409
+    item = TimeOff(_intern_id=employee.id, _first_day=first, _last_day=last, _kind=kind, _note=note,
+                   _status=TimeOff.PENDING)
+    db.session.add(item)
+    db.session.commit()
+    ok, problem = _send_people_email(
+        HOURS_APPROVER_EMAIL, time_off_requested(employee._name, _range_text(first, last), item.days, kind, note,
+                                                 _site("/employees/requests")),
+        "time_off_requested", reply_to=employee._email)
+    item._notify_error = problem
+    db.session.commit()
+    return jsonify({'message': f'Time off requested: {_range_text(first, last)}. You\'ll get an email once '
+                               'it\'s reviewed.', 'id': item.id}), 201
+
+
+@app.route('/me/time-off/<request_id>/cancel', methods=['POST'])
+@limiter.limit(PROFILE_ACTION_LIMIT)
+def employee_cancel_time_off(request_id):
+    person, _body, error = _profile_post()
+    if error:
+        return error
+    _account, employee, _is_admin = person
+    item = db.session.get(TimeOff, request_id)
+    if item is None or item._intern_id != employee.id:
+        return jsonify({'error': 'No such request.'}), 404
+    if not _time_off_view(item)["cancellable"]:
+        return jsonify({'error': "That request can't be cancelled any more."}), 409
+    item._status = TimeOff.CANCELLED
+    db.session.commit()
+    return jsonify({'message': f'Request for {_range_text(item._first_day, item._last_day)} cancelled.'}), 200
+
+
+# --- hours history and statement --------------------------------------------------------
+
+def _hours_weeks(employee):
+    """Every week on their timecard, oldest first, with approved and waiting hours as numbers."""
+    weeks = []
+    for state in _week_states(employee).values():
+        approved = float(state["certified"]) if state["certified"] else 0.0
+        waiting = float(state["hours"]) if state["status"] == Timecard.PENDING and state["hours"] else 0.0
+        weeks.append({**state, "approved": approved, "waiting": waiting})
+    return weeks
+
+
+def _hours_chart(weeks):
+    """Bars for the last 52 weeks (approved hours, or hours waiting for approval), or None with no hours yet."""
+    import math
+    shown = weeks[-52:]
+    top = max([week["approved"] or week["waiting"] for week in shown] or [0])
+    if top <= 0:
+        return None
+    step = next((s for s in (1, 2, 5, 10, 20, 25, 50, 100) if top / s <= 5), 200)
+    ceiling = step * math.ceil(top / step)
+    width, height, left, right, top_pad, bottom = 720, 230, 40, 8, 12, 28
+    plot_w, plot_h = width - left - right, height - top_pad - bottom
+    slot = plot_w / len(shown)
+    bar = max(3.0, min(30.0, slot * 0.62))
+    every = 1 if len(shown) <= 20 else (2 if len(shown) <= 40 else 4)
+    bars = []
+    for index, week in enumerate(shown):
+        value = week["approved"] or week["waiting"]
+        kind = "approved" if week["approved"] else ("waiting" if week["waiting"] else None)
+        h = plot_h * value / ceiling
+        x = left + index * slot + (slot - bar) / 2
+        bars.append({"x": round(x, 1), "y": round(top_pad + plot_h - h, 1), "w": round(bar, 1), "h": round(h, 1),
+                     "cx": round(x + bar / 2, 1), "kind": kind, "week": week["week"], "range": week["range"],
+                     "value": format_hours(round(value * 100)), "label": index % every == 0})
+    ticks = [{"y": round(top_pad + plot_h - plot_h * value / ceiling, 1), "value": value}
+             for value in range(0, ceiling + 1, step)]
+    return {"width": width, "height": height, "left": left, "right": width - right, "base": top_pad + plot_h,
+            "bars": bars, "ticks": ticks, "first": shown[0]["week"], "last": shown[-1]["week"],
+            "trimmed": len(weeks) > len(shown)}
+
+
+@app.route('/me/hours')
+def employee_hours():
+    """Week-by-week hours: a chart, every week's status, and the statement to print."""
+    person, response = _portal_page()
+    if response:
+        return response
+    account, employee, is_admin = person
+    weeks = _hours_weeks(employee)
+    return _render_portal("portal/hours.html", account, employee, is_admin, active="hours", weeks=list(reversed(weeks)),
+                          chart=_hours_chart(weeks), summary=_hours_summary(employee),
+                          start_date=_local_date_of(employee._start_date))
+
+
+@app.route('/me/hours/statement')
+def employee_hours_statement():
+    """A printable statement of every approved week (not a signed certification letter)."""
+    from model.timecard import week_dates
+    person, response = _portal_page()
+    if response:
+        return response
+    account, employee, is_admin = person
+    rows = []
+    for entry in employee.hours():
+        dates = week_dates(employee._start_date, entry._week)
+        rows.append({"week": entry._week, "hours": format_hours(entry._centihours),
+                     "range": _range_text(dates[0], dates[-1]) if dates else "",
+                     "approvedOn": _local_date(entry._certified_at)})
+    return _render_portal("portal/hours_statement.html", account, employee, is_admin, active="hours", rows=rows,
+                          total=format_hours(employee.total_centihours()), generated=_local_date_of(_local_today()),
+                          start_date=_local_date_of(employee._start_date),
+                          supervisor=_supervisor_for(account, employee))
+
+
+# --- learning goals and evaluations ----------------------------------------------------
+
+@app.route('/me/goals')
+def employee_goals():
+    person, response = _portal_page()
+    if response:
+        return response
+    account, employee, is_admin = person
+    evaluations = [_evaluation_view(item, employee) for item in _shared_evaluations(employee)]
+    return _render_portal("portal/goals.html", account, employee, is_admin, active="goals",
+                          goals=_goal_views(employee), evaluations=evaluations,
+                          mentor=_mentor_view(_mentor_for(employee, EmployeeDetails.of(employee.id))),
+                          supervisor=_supervisor_for(account, employee))
+
+
+@app.route('/me/evaluations/<evaluation_id>')
+def employee_evaluation(evaluation_id):
+    person, response = _portal_page()
+    if response:
+        return response
+    account, employee, is_admin = person
+    item = db.session.get(Evaluation, evaluation_id)
+    if item is None or item._intern_id != employee.id or item._shared_at is None:
+        abort(404)
+    return _render_portal("portal/evaluation.html", account, employee, is_admin, active="goals",
+                          evaluation=_evaluation_view(item, employee))
+
+
+# --- policies ----------------------------------------------------------------------------
+
+def _policy_views(employee):
+    accepted = accepted_versions(employee.id)
+    acked_at = {(ack._policy_id, ack._version): ack._acked_at
+                for ack in PolicyAck.query.filter_by(_intern_id=employee.id).all()}
+    views = []
+    for policy in Policy.active_for(employee):
+        current = accepted.get(policy.id, 0) >= policy._version
+        views.append({"id": policy.id, "title": policy._title, "version": policy._version, "accepted": current,
+                      "acceptedOn": _local_date(acked_at[(policy.id, policy._version)]) if current else None,
+                      "changed": 0 < accepted.get(policy.id, 0) < policy._version,
+                      "updatedOn": _local_date(policy._updated_at)})
+    return views
+
+
+@app.route('/me/policies')
+def employee_policies():
+    person, response = _portal_page()
+    if response:
+        return response
+    account, employee, is_admin = person
+    return _render_portal("portal/policies.html", account, employee, is_admin, active="policies",
+                          policies=_policy_views(employee))
+
+
+@app.route('/me/policies/<policy_id>')
+def employee_policy(policy_id):
+    person, response = _portal_page()
+    if response:
+        return response
+    account, employee, is_admin = person
+    policy = db.session.get(Policy, policy_id)
+    if policy is None or not policy._active or not policy.applies_to(employee):
+        abort(404)
+    view = next(item for item in _policy_views(employee) if item["id"] == policy.id)
+    return _render_portal("portal/policy.html", account, employee, is_admin, active="policies",
+                          policy={**view, "blocks": text_blocks(policy._body)})
+
+
+@app.route('/me/policies/<policy_id>/accept', methods=['POST'])
+@limiter.limit(PROFILE_ACTION_LIMIT)
+def employee_accept_policy(policy_id):
+    """Accept the current version of a policy. Only the person themselves: not an admin who opened their profile."""
+    person, body, error = _profile_post()
+    if error:
+        return error
+    _account, employee, _is_admin = person
+    if _viewing_as(employee):
+        first = (employee._name.split() or ["they"])[0]
+        return jsonify({'error': f'Only {first} can accept a policy, signed in as themselves.'}), 403
+    policy = db.session.get(Policy, policy_id)
+    if policy is None or not policy._active or not policy.applies_to(employee):
+        return jsonify({'error': 'That policy isn\'t posted any more.'}), 404
+    if str(body.get("version")) != str(policy._version):
+        return jsonify({'error': 'This policy was updated while you had it open. Reload the page, read the new '
+                                 'version and accept it again.'}), 409
+    if body.get("agree") is not True:
+        return jsonify({'error': 'Tick the box to confirm you read it.'}), 400
+    if PolicyAck.query.filter_by(_policy_id=policy.id, _intern_id=employee.id, _version=policy._version).first():
+        return jsonify({'message': 'You already accepted this policy.'}), 200
+    db.session.add(PolicyAck(_policy_id=policy.id, _intern_id=employee.id, _version=policy._version,
+                             _ip=(request.remote_addr or "")[:64] or None))
+    db.session.commit()
+    return jsonify({'message': f'Accepted: {policy._title}.'}), 200
+
+
+# --- questions ----------------------------------------------------------------------------
+
+@app.route('/me/help')
+def employee_help():
+    person, response = _portal_page()
+    if response:
+        return response
+    account, employee, is_admin = person
+    items = HelpRequest.query.filter_by(_intern_id=employee.id).order_by(HelpRequest._created_at.desc()).all()
+    return _render_portal("portal/help.html", account, employee, is_admin, active="help", topics=HELP_TOPICS,
+                          questions=[_question_view(item) for item in items], supervisor_name=SUPERVISOR_NAME)
+
+
+@app.route('/me/help', methods=['POST'])
+@limiter.limit("10 per hour; 40 per day")
+def employee_ask():
+    from api.email_templates import question_received
+    person, body, error = _profile_post()
+    if error:
+        return error
+    _account, employee, _is_admin = person
+    try:
+        topic = body.get("topic")
+        if topic not in HELP_TOPICS:
+            raise _Invalid("Choose what your question is about.")
+        subject = _field(body, "subject", 120, "a subject", required=True)
+        message = _field(body, "message", 3000, "your question", required=True, multiline=True)
+    except _Invalid as problem:
+        return jsonify({'error': str(problem)}), 400
+    item = HelpRequest(_intern_id=employee.id, _topic=topic, _subject=subject, _message=message)
+    db.session.add(item)
+    db.session.commit()
+    ok, problem = _send_people_email(
+        SUPERVISOR_EMAIL, question_received(employee._name, employee._email, topic, subject, message,
+                                            _site("/employees/requests")),
+        "question_received", reply_to=employee._email)
+    item._notify_error = problem
+    db.session.commit()
+    return jsonify({'message': 'Question sent. You\'ll get an email when it\'s answered, and the answer shows here.',
+                    'id': item.id}), 201
+
+
+# --- announcements --------------------------------------------------------------------------
+
+@app.route('/me/announcements')
+def employee_announcements():
+    """Every announcement, newest first. Opening the page marks them read (not when an admin opened the profile)."""
+    from model.base import utcnow
+    person, response = _portal_page()
+    if response:
+        return response
+    account, employee, is_admin = person
+    unread = {item.id for item in unread_announcements(employee.id)}
+    items = Announcement.query.order_by(Announcement._created_at.desc()).all()
+    if unread and not _viewing_as(employee):
+        for announcement_id in unread:
+            db.session.add(AnnouncementRead(_announcement_id=announcement_id, _intern_id=employee.id, _read_at=utcnow()))
+        try:
+            db.session.commit()
+        except Exception:  # noqa: BLE001 — opened twice at once: already marked
+            db.session.rollback()
+    return _render_portal("portal/announcements.html", account, employee, is_admin, active="profile",
+                          announcements=[_announcement_view(item, item.id in unread) for item in items])
+
+
+# --- console: one person's record ------------------------------------------------------------
+
+def _console_counts():
+    try:
+        return {"timeOff": TimeOff.query.filter_by(_status=TimeOff.PENDING).count(),
+                "questions": HelpRequest.query.filter_by(_status=HelpRequest.OPEN).count()}
+    except Exception as error:  # noqa: BLE001 — the Employees page opens without the counts
+        db.session.rollback()
+        app.logger.warning("request counts unavailable: %s", error)
+        return {"timeOff": 0, "questions": 0}
+
+
+def _people_admin_page(template, **context):
+    page = render_template(template, counts=_console_counts(), **context)
+    response = app.make_response(page)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.route('/employees/<intern_id>/manage')
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_manage(intern_id):
+    """One person's record: contact and emergency details, mentor, goals, evaluations, time off, questions
+    and which policies they accepted."""
+    intern = _intern_or_404(intern_id)
+    if intern is None:
+        abort(404)
+    details = EmployeeDetails.of(intern.id)
+    accepted = accepted_versions(intern.id)
+    acked_at = {(ack._policy_id, ack._version): ack._acked_at
+                for ack in PolicyAck.query.filter_by(_intern_id=intern.id).all()}
+    policies = [{"title": policy._title, "version": policy._version,
+                 "accepted": accepted.get(policy.id, 0) >= policy._version,
+                 "acceptedOn": (_local_date(acked_at[(policy.id, policy._version)])
+                                if accepted.get(policy.id, 0) >= policy._version else None)}
+                for policy in Policy.active_for(intern)]
+    evaluations = (Evaluation.query.filter_by(_intern_id=intern.id).order_by(Evaluation._created_at.desc()).all())
+    time_off = TimeOff.query.filter_by(_intern_id=intern.id).order_by(TimeOff._first_day.desc()).all()
+    questions = HelpRequest.query.filter_by(_intern_id=intern.id).order_by(HelpRequest._created_at.desc()).all()
+    default_mentor = None if intern.is_admin_row else _mentor_for(intern, None)
+    return _people_admin_page(
+        "employees/manage.html", e=intern.read(), started_on=_local_date_of(intern._start_date),
+        contact=details.read() if details else None, mentor=_mentor_view(_mentor_for(intern, details)),
+        mentor_choice=(details._mentor_id if details and details._mentor_id else ""),
+        default_mentor=_mentor_view(default_mentor), no_mentor=NO_MENTOR,
+        admins=[{"id": row.id, "name": row._name} for row in _admin_rows() if row.id != intern.id],
+        goals=_goal_views(intern), goal_statuses=GOAL_STATUSES,
+        evaluations=[_evaluation_view(item, intern) for item in evaluations],
+        time_off=[_time_off_view(item, intern) for item in time_off],
+        questions=[_question_view(item, intern) for item in questions], policies=policies,
+        hours=_hours_summary(intern))
+
+
+@app.route('/employees/<intern_id>/mentor', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_set_mentor(intern_id):
+    body, error = _console_post()
+    if error:
+        return error
+    intern = _intern_or_404(intern_id)
+    if intern is None:
+        return jsonify({'error': 'No such employee.'}), 404
+    choice = str(body.get("mentor") or "")
+    if choice not in ("", NO_MENTOR):
+        row = db.session.get(Intern, choice)
+        if row is None or not row.is_admin_row or row.id == intern.id:
+            return jsonify({'error': 'Choose one of the admins as their mentor.'}), 400
+    details = EmployeeDetails.get_or_new(intern.id)
+    details._mentor_id = choice or None
+    db.session.commit()
+    AuditLog.record(current_user.uuid, "employee_mentor_set", True, target_type="intern", target_id=intern.id)
+    mentor = _mentor_view(_mentor_for(intern, details))
+    return jsonify({'message': f"{intern._name}'s mentor is {mentor['name']}." if mentor
+                    else f"{intern._name} has no mentor."}), 200
+
+
+def _goal_input(body, partial=False):
+    title = _field(body, "title", 160, "the goal", required=not partial or "title" in body)
+    detail = _field(body, "detail", 1000, "the details", multiline=True)
+    status = body.get("status", None if partial else "not_started")
+    if status is not None and status not in GOAL_STATUSES:
+        raise _Invalid("Choose the goal's status.")
+    return title, detail, status
+
+
+@app.route('/employees/<intern_id>/goals', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_add_goal(intern_id):
+    body, error = _console_post()
+    if error:
+        return error
+    intern = _intern_or_404(intern_id)
+    if intern is None:
+        return jsonify({'error': 'No such employee.'}), 404
+    try:
+        title, detail, status = _goal_input(body)
+    except _Invalid as problem:
+        return jsonify({'error': str(problem)}), 400
+    db.session.add(LearningGoal(_intern_id=intern.id, _title=title, _detail=detail, _status=status,
+                                _created_by=current_user.uuid))
+    db.session.commit()
+    return jsonify({'message': 'Goal added.'}), 201
+
+
+def _goal_or_none(intern_id, goal_id):
+    goal = db.session.get(LearningGoal, goal_id)
+    return goal if goal is not None and goal._intern_id == intern_id else None
+
+
+@app.route('/employees/<intern_id>/goals/<goal_id>', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_update_goal(intern_id, goal_id):
+    from model.base import utcnow
+    body, error = _console_post()
+    if error:
+        return error
+    goal = _goal_or_none(intern_id, goal_id)
+    if goal is None:
+        return jsonify({'error': 'No such goal.'}), 404
+    try:
+        title, detail, status = _goal_input(body, partial=True)
+    except _Invalid as problem:
+        return jsonify({'error': str(problem)}), 400
+    if "title" in body:
+        goal._title = title
+    if "detail" in body:
+        goal._detail = detail
+    if status is not None:
+        goal._status = status
+    goal._updated_at = utcnow()
+    db.session.commit()
+    return jsonify({'message': 'Goal updated.', 'status': goal._status,
+                    'statusLabel': GOAL_STATUSES[goal._status]}), 200
+
+
+@app.route('/employees/<intern_id>/goals/<goal_id>/delete', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_delete_goal(intern_id, goal_id):
+    _body, error = _console_post()
+    if error:
+        return error
+    goal = _goal_or_none(intern_id, goal_id)
+    if goal is None:
+        return jsonify({'error': 'No such goal.'}), 404
+    db.session.delete(goal)
+    db.session.commit()
+    return jsonify({'message': 'Goal removed.'}), 200
+
+
+def _evaluation_input(body):
+    kind = body.get("kind")
+    if kind not in EVALUATION_KINDS:
+        raise _Invalid("Choose the kind of evaluation.")
+    period = _field(body, "period", 80, "the period")
+    given = body.get("ratings") or {}
+    if not isinstance(given, dict):
+        raise _Invalid("The ratings didn't come through. Reload the page and try again.")
+    ratings = {}
+    for key, area in EVALUATION_AREAS:
+        raw = given.get(key)
+        if raw in (None, "", 0, "0"):
+            continue
+        try:
+            value = int(raw)
+        except (TypeError, ValueError):
+            raise _Invalid(f"Rate {area.lower()} from 1 to 5.") from None
+        if not 1 <= value <= 5:
+            raise _Invalid(f"Rate {area.lower()} from 1 to 5.")
+        ratings[key] = value
+    strengths = _field(body, "strengths", 5000, "strengths", multiline=True)
+    growth = _field(body, "growth", 5000, "areas to grow", multiline=True)
+    comments = _field(body, "comments", 5000, "the comments", multiline=True)
+    if not (ratings or strengths or growth or comments):
+        raise _Invalid("Rate at least one area or write something before saving.")
+    return kind, period, ratings, strengths, growth, comments
+
+
+def _evaluation_or_none(intern_id, evaluation_id):
+    item = db.session.get(Evaluation, evaluation_id)
+    return item if item is not None and item._intern_id == intern_id else None
+
+
+@app.route('/employees/<intern_id>/evaluations/new')
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_new_evaluation(intern_id):
+    intern = _intern_or_404(intern_id)
+    if intern is None:
+        abort(404)
+    return _people_admin_page("employees/evaluation_form.html", e=intern.read(), evaluation=None,
+                              kinds=EVALUATION_KINDS, areas=EVALUATION_AREAS, rating_labels=RATING_LABELS,
+                              goals=_goal_views(intern))
+
+
+@app.route('/employees/<intern_id>/evaluations/<evaluation_id>/edit')
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_edit_evaluation(intern_id, evaluation_id):
+    intern = _intern_or_404(intern_id)
+    item = _evaluation_or_none(intern_id, evaluation_id) if intern else None
+    if item is None:
+        abort(404)
+    return _people_admin_page("employees/evaluation_form.html", e=intern.read(),
+                              evaluation=_evaluation_view(item, intern), kinds=EVALUATION_KINDS,
+                              areas=EVALUATION_AREAS, rating_labels=RATING_LABELS, goals=_goal_views(intern))
+
+
+@app.route('/employees/<intern_id>/evaluations/<evaluation_id>/preview')
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_preview_evaluation(intern_id, evaluation_id):
+    """The evaluation exactly as the employee sees it once shared, ready to print."""
+    intern = _intern_or_404(intern_id)
+    item = _evaluation_or_none(intern_id, evaluation_id) if intern else None
+    if item is None:
+        abort(404)
+    return _people_admin_page("employees/evaluation_preview.html", e=intern.read(),
+                              evaluation=_evaluation_view(item, intern))
+
+
+@app.route('/employees/<intern_id>/evaluations', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_create_evaluation(intern_id):
+    import json
+    body, error = _console_post()
+    if error:
+        return error
+    intern = _intern_or_404(intern_id)
+    if intern is None:
+        return jsonify({'error': 'No such employee.'}), 404
+    try:
+        kind, period, ratings, strengths, growth, comments = _evaluation_input(body)
+    except _Invalid as problem:
+        return jsonify({'error': str(problem)}), 400
+    item = Evaluation(_intern_id=intern.id, _kind=kind, _period=period, _ratings=json.dumps(ratings),
+                      _strengths=strengths, _growth=growth, _comments=comments, _evaluator_name=_actor_name(),
+                      _created_by=current_user.uuid)
+    db.session.add(item)
+    db.session.commit()
+    AuditLog.record(current_user.uuid, "evaluation_written", True, target_type="intern", target_id=intern.id)
+    return jsonify({'message': f'Saved as a draft. {intern._name.split()[0]} can\'t see it until you share it.',
+                    'id': item.id, 'url': url_for('employees_edit_evaluation', intern_id=intern.id,
+                                                  evaluation_id=item.id)}), 201
+
+
+@app.route('/employees/<intern_id>/evaluations/<evaluation_id>', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_update_evaluation(intern_id, evaluation_id):
+    import json
+    from model.base import utcnow
+    body, error = _console_post()
+    if error:
+        return error
+    item = _evaluation_or_none(intern_id, evaluation_id)
+    if item is None:
+        return jsonify({'error': 'No such evaluation.'}), 404
+    try:
+        kind, period, ratings, strengths, growth, comments = _evaluation_input(body)
+    except _Invalid as problem:
+        return jsonify({'error': str(problem)}), 400
+    item._kind, item._period, item._ratings = kind, period, json.dumps(ratings)
+    item._strengths, item._growth, item._comments = strengths, growth, comments
+    item._updated_at = utcnow()
+    db.session.commit()
+    shared = item._shared_at is not None
+    return jsonify({'message': 'Saved. The shared copy on their profile shows this now.' if shared else 'Draft saved.',
+                    'id': item.id}), 200
+
+
+@app.route('/employees/<intern_id>/evaluations/<evaluation_id>/share', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_share_evaluation(intern_id, evaluation_id):
+    from api.email_templates import evaluation_shared
+    from model.base import utcnow
+    _body, error = _console_post()
+    if error:
+        return error
+    intern = _intern_or_404(intern_id)
+    item = _evaluation_or_none(intern_id, evaluation_id) if intern else None
+    if item is None:
+        return jsonify({'error': 'No such evaluation.'}), 404
+    if item._shared_at is not None:
+        return jsonify({'error': f'Already shared on {_local_date(item._shared_at)}.'}), 409
+    item._shared_at = utcnow()
+    db.session.commit()
+    ok, problem = _send_people_email(
+        intern._email, evaluation_shared(intern._name, item.kind_label, item._evaluator_name,
+                                         _site(f"/me/evaluations/{item.id}")), "evaluation_shared")
+    item._email_error = problem
+    db.session.commit()
+    AuditLog.record(current_user.uuid, "evaluation_shared", True, target_type="intern", target_id=intern.id)
+    first = intern._name.split()[0]
+    return jsonify({'message': f'Shared. {first} can see it on their profile now and was emailed.' if ok
+                    else f'Shared: it\'s on {first}\'s profile, but the email didn\'t send: {problem}',
+                    'emailed': ok}), 200
+
+
+@app.route('/employees/<intern_id>/evaluations/<evaluation_id>/delete', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_delete_evaluation(intern_id, evaluation_id):
+    _body, error = _console_post()
+    if error:
+        return error
+    item = _evaluation_or_none(intern_id, evaluation_id)
+    if item is None:
+        return jsonify({'error': 'No such evaluation.'}), 404
+    db.session.delete(item)
+    db.session.commit()
+    AuditLog.record(current_user.uuid, "evaluation_deleted", True, target_type="intern", target_id=intern_id)
+    return jsonify({'message': 'Evaluation deleted.'}), 200
+
+
+# --- console: requests (time off and questions) ------------------------------------------
+
+@app.route('/employees/requests')
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_requests():
+    """Time off waiting for a decision and questions waiting for an answer, from everyone, with recent history."""
+    people = {row.id: row for row in Intern.query.all()}
+
+    def with_person(items, view):
+        return [view(item, people[item._intern_id]) for item in items if item._intern_id in people]
+
+    pending = TimeOff.query.filter_by(_status=TimeOff.PENDING).order_by(TimeOff._first_day).all()
+    decided = (TimeOff.query.filter(TimeOff._status != TimeOff.PENDING).order_by(TimeOff._created_at.desc())
+               .limit(30).all())
+    open_questions = HelpRequest.query.filter_by(_status=HelpRequest.OPEN).order_by(HelpRequest._created_at).all()
+    answered = (HelpRequest.query.filter_by(_status=HelpRequest.ANSWERED).order_by(HelpRequest._answered_at.desc())
+                .limit(30).all())
+    return _people_admin_page("employees/requests.html", pending=with_person(pending, _time_off_view),
+                              decided=with_person(decided, _time_off_view),
+                              open_questions=with_person(open_questions, _question_view),
+                              answered=with_person(answered, _question_view))
+
+
+@app.route('/employees/time-off/<request_id>/decide', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_decide_time_off(request_id):
+    from api.email_templates import time_off_decided
+    from model.base import utcnow
+    body, error = _console_post()
+    if error:
+        return error
+    item = db.session.get(TimeOff, request_id)
+    intern = _intern_or_404(item._intern_id) if item else None
+    if item is None or intern is None:
+        return jsonify({'error': 'No such request.'}), 404
+    decision = body.get("decision")
+    if decision not in ("approve", "deny"):
+        return jsonify({'error': 'Request refused.'}), 400
+    if item._status != TimeOff.PENDING:
+        return jsonify({'error': f'That request is already {item._status}.'}), 409
+    try:
+        note = _field(body, "note", 500, "the note", multiline=True)
+    except _Invalid as problem:
+        return jsonify({'error': str(problem)}), 400
+    approved = decision == "approve"
+    item._status = TimeOff.APPROVED if approved else TimeOff.DENIED
+    item._decided_by, item._decided_by_name, item._decided_at = current_user.uuid, _actor_name(), utcnow()
+    item._decision_note = note
+    db.session.commit()
+    span = _range_text(item._first_day, item._last_day)
+    ok, problem = _send_people_email(
+        intern._email, time_off_decided(intern._name, approved, span, item.days, item._kind, note,
+                                        item._decided_by_name, _site("/me/time-off")), "time_off_decided")
+    item._notify_error = problem
+    db.session.commit()
+    AuditLog.record(current_user.uuid, "time_off_" + ("approved" if approved else "denied"), True,
+                    target_type="intern", target_id=intern.id)
+    what = "approved" if approved else "denied"
+    return jsonify({'message': f'{intern._name}\'s time off ({span}) {what}. ' +
+                    ('They were emailed.' if ok else f'The email didn\'t send: {problem}'), 'emailed': ok}), 200
+
+
+@app.route('/employees/questions/<question_id>/answer', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_answer_question(question_id):
+    from api.email_templates import question_answered
+    from model.base import utcnow
+    body, error = _console_post()
+    if error:
+        return error
+    item = db.session.get(HelpRequest, question_id)
+    intern = _intern_or_404(item._intern_id) if item else None
+    if item is None or intern is None:
+        return jsonify({'error': 'No such question.'}), 404
+    try:
+        answer = _field(body, "answer", 5000, "your answer", required=True, multiline=True)
+    except _Invalid as problem:
+        return jsonify({'error': str(problem)}), 400
+    again = item._status == HelpRequest.ANSWERED
+    item._answer, item._status = answer, HelpRequest.ANSWERED
+    item._answered_by, item._answered_by_name, item._answered_at = current_user.uuid, _actor_name(), utcnow()
+    db.session.commit()
+    ok, problem = _send_people_email(
+        intern._email, question_answered(intern._name, item._subject, answer, item._answered_by_name,
+                                         _site("/me/help"), updated=again), "question_answered")
+    item._answer_email_error = problem
+    db.session.commit()
+    AuditLog.record(current_user.uuid, "question_answered", True, target_type="intern", target_id=intern.id)
+    return jsonify({'message': f'Answer sent to {intern._name}.' if ok
+                    else f'Answer saved on their profile, but the email didn\'t send: {problem}', 'emailed': ok}), 200
+
+
+# --- console: announcements -----------------------------------------------------------------
+
+def _everyone_but_me():
+    """Everyone on the Employees list except the signed-in admin's own row (they wrote it)."""
+    own = _own_employee_row()
+    return [row for row in Intern.query.order_by(Intern._name).all() if not own or row.id != own.id]
+
+
+@app.route('/employees/announcements')
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_announcements():
+    people = Intern.query.count()
+    reads = {}
+    for row in AnnouncementRead.query.all():
+        reads[row._announcement_id] = reads.get(row._announcement_id, 0) + 1
+    items = [{**_announcement_view(item), "reads": reads.get(item.id, 0), "emailed": item._emailed,
+              "failures": item._email_failures}
+             for item in Announcement.query.order_by(Announcement._created_at.desc()).all()]
+    return _people_admin_page("employees/announcements.html", announcements=items, people=people,
+                              recipients=len(_everyone_but_me()))
+
+
+@app.route('/employees/announcements', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_post_announcement():
+    from api.email_templates import announcement_posted
+    body, error = _console_post()
+    if error:
+        return error
+    try:
+        title = _field(body, "title", 120, "a title", required=True)
+        text = _field(body, "body", 5000, "the announcement", required=True, multiline=True)
+    except _Invalid as problem:
+        return jsonify({'error': str(problem)}), 400
+    item = Announcement(_title=title, _body=text, _created_by=current_user.uuid, _author_name=_actor_name())
+    db.session.add(item)
+    db.session.commit()
+    sent = failed = 0
+    if body.get("email") is True:
+        for row in _everyone_but_me():
+            ok, _problem = _send_people_email(row._email, announcement_posted(row._name, title, text, item._author_name,
+                                                                              _site("/me/announcements")),
+                                              "announcement")
+            sent, failed = sent + (1 if ok else 0), failed + (0 if ok else 1)
+        item._emailed, item._email_failures = sent, failed
+        db.session.commit()
+    AuditLog.record(current_user.uuid, "announcement_posted", True, target_type="announcement", target_id=item.id)
+    message = 'Posted. It shows on everyone\'s profile.'
+    if body.get("email") is True:
+        message += f' Emailed {sent} {"person" if sent == 1 else "people"}' + (f', {failed} didn\'t send.' if failed else '.')
+    return jsonify({'message': message, 'emailed': sent, 'failed': failed}), 201
+
+
+@app.route('/employees/announcements/<announcement_id>/delete', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_delete_announcement(announcement_id):
+    _body, error = _console_post()
+    if error:
+        return error
+    item = db.session.get(Announcement, announcement_id)
+    if item is None:
+        return jsonify({'error': 'No such announcement.'}), 404
+    AnnouncementRead.query.filter_by(_announcement_id=item.id).delete()
+    db.session.delete(item)
+    db.session.commit()
+    AuditLog.record(current_user.uuid, "announcement_deleted", True, target_type="announcement", target_id=announcement_id)
+    return jsonify({'message': 'Announcement removed from everyone\'s profile.'}), 200
+
+
+# --- console: policies -------------------------------------------------------------------------
+
+@app.route('/employees/policies')
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_policies():
+    people = Intern.query.order_by(Intern._name).all()
+    acks = PolicyAck.query.all()
+    items = []
+    for policy in Policy.query.order_by(Policy._active.desc(), Policy._created_at).all():
+        current = {ack._intern_id for ack in acks if ack._policy_id == policy.id and ack._version == policy._version}
+        audience = [row for row in people if policy.applies_to(row)]
+        items.append({"id": policy.id, "title": policy._title, "body": policy._body, "version": policy._version,
+                      "active": policy._active, "updatedOn": _local_date(policy._updated_at),
+                      "audience": policy.audience, "audienceLabel": policy.audience_label, "people": len(audience),
+                      "accepted": [row._name for row in audience if row.id in current],
+                      "waiting": [row._name for row in audience if row.id not in current]})
+    others = _everyone_but_me()
+    return _people_admin_page("employees/policies.html", policies=items, audiences=POLICY_AUDIENCES,
+                              recipients={"everyone": len(others),
+                                          "interns": len([row for row in others if not row.is_admin_row])})
+
+
+def _policy_audience(body, current="everyone"):
+    """The "audience" field: everyone (the default) or interns only."""
+    audience = body.get("audience", current)
+    if audience not in POLICY_AUDIENCES:
+        raise _Invalid("Choose who the policy is for: everyone or interns only.")
+    return audience
+
+
+def _for_whom(audience):
+    return "Everyone sees it" if audience == "everyone" else "Interns see it (admins don't)"
+
+
+def _email_policy(policy, updated):
+    from api.email_templates import policy_posted
+    sent = failed = 0
+    for row in _everyone_but_me():
+        if not policy.applies_to(row):
+            continue
+        ok, _problem = _send_people_email(row._email, policy_posted(row._name, policy._title,
+                                                                    _site(f"/me/policies/{policy.id}"), updated=updated),
+                                          "policy_posted")
+        sent, failed = sent + (1 if ok else 0), failed + (0 if ok else 1)
+    return sent, failed
+
+
+@app.route('/employees/policies', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_add_policy():
+    body, error = _console_post()
+    if error:
+        return error
+    try:
+        title = _field(body, "title", 160, "the policy's title", required=True)
+        text = _field(body, "body", 20000, "the policy text", required=True, multiline=True)
+        audience = _policy_audience(body)
+    except _Invalid as problem:
+        return jsonify({'error': str(problem)}), 400
+    policy = Policy(_title=title, _body=text, _version=1, _active=True, _audience=audience,
+                    _created_by=current_user.uuid)
+    db.session.add(policy)
+    db.session.commit()
+    AuditLog.record(current_user.uuid, "policy_posted", True, target_type="policy", target_id=policy.id,
+                    audience=audience)
+    message = f'Policy posted. {_for_whom(audience)} on their profile to read and accept.'
+    if body.get("email") is True:
+        sent, failed = _email_policy(policy, updated=False)
+        message += f' Emailed {sent} {"person" if sent == 1 else "people"}' + (f', {failed} didn\'t send.' if failed else '.')
+    return jsonify({'message': message}), 201
+
+
+@app.route('/employees/policies/<policy_id>', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_update_policy(policy_id):
+    """Change a policy. A change to its text makes a new version everyone accepts again; earlier acceptances stay on record."""
+    from model.base import utcnow
+    body, error = _console_post()
+    if error:
+        return error
+    policy = db.session.get(Policy, policy_id)
+    if policy is None:
+        return jsonify({'error': 'No such policy.'}), 404
+    action = body.get("action", "edit")
+    if action in ("retire", "restore"):
+        policy._active = action == "restore"
+        policy._updated_at = utcnow()
+        db.session.commit()
+        AuditLog.record(current_user.uuid, f"policy_{action}d", True, target_type="policy", target_id=policy.id)
+        return jsonify({'message': 'Policy taken down. Earlier acceptances stay on record.' if action == "retire"
+                        else 'Policy posted again.'}), 200
+    if action != "edit":
+        return jsonify({'error': 'Request refused.'}), 400
+    try:
+        title = _field(body, "title", 160, "the policy's title", required=True)
+        text = _field(body, "body", 20000, "the policy text", required=True, multiline=True)
+        audience = _policy_audience(body, policy.audience)
+    except _Invalid as problem:
+        return jsonify({'error': str(problem)}), 400
+    changed_text = text != policy._body
+    changed_audience = audience != policy.audience
+    if not changed_text and not changed_audience and title == policy._title:
+        return jsonify({'message': 'No changes to save.'}), 200
+    policy._title = title
+    policy._audience = audience
+    if changed_text:
+        policy._body = text
+        policy._version += 1
+    policy._updated_at = utcnow()
+    db.session.commit()
+    AuditLog.record(current_user.uuid, "policy_updated", True, target_type="policy", target_id=policy.id,
+                    version=policy._version, audience=audience)
+    if changed_text:
+        message = (f'Saved as version {policy._version}. '
+                   f'{"Everyone accepts" if audience == "everyone" else "Interns accept"} it again.')
+    elif changed_audience:
+        message = f'Saved. {_for_whom(audience)} now. Acceptances still count (the text didn\'t change).'
+    else:
+        message = 'Title updated. Acceptances still count (the text didn\'t change).'
+    if changed_text and body.get("email") is True:
+        sent, failed = _email_policy(policy, updated=True)
+        message += f' Emailed {sent} {"person" if sent == 1 else "people"}' + (f', {failed} didn\'t send.' if failed else '.')
+    return jsonify({'message': message, 'version': policy._version}), 200
 
 
 @app.route('/companies/<company_id>/<decision>', methods=['POST'])
@@ -2285,6 +3595,10 @@ with app.app_context():
         ensureInternColumns()
     except Exception as e:
         print(f"Employee column init: {e}")
+    try:
+        ensurePeopleColumns()
+    except Exception as e:
+        print(f"Company profile column init: {e}")
     try:
         initUsers()
         initCompanies()

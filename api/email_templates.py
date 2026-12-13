@@ -704,6 +704,105 @@ def hours_declined(name, week, hours, reason, profile_url):
     return subject, text, html
 
 
+# ---------------------------------------------------------------------------
+# Company profile: time off, questions, announcements, evaluations, policies
+# ---------------------------------------------------------------------------
+
+PROFILE = "Company profile"
+TEAM_FOOTER = f"Sent by the {BRAND} team. Reply to this email to reach Ahaan."
+
+
+def _days_label(days):
+    return f"{days} day" if days == 1 else f"{days} days"
+
+
+def time_off_requested(employee_name, range_text, days, kind, note, review_url):
+    """To the approver when an employee asks for time off on their company profile."""
+    subject = f"Time off request: {employee_name}, {range_text}"
+    intro = f"{employee_name} asked for time off: {range_text} ({_days_label(days)})."
+    facts = [("Employee", employee_name), ("Dates", range_text), ("Days", _days_label(days)), ("Type", kind),
+             ("Note", note or None)]
+    body = (_paragraph(intro) + _summary_card("Waiting for a decision", facts)
+            + _button("Review on the Requests page", review_url))
+    html = _banner_page(PROFILE, "Time off waiting for a decision", body,
+                        footer=f"Sent to {BRAND} admins who approve time off.")
+    text = "\n".join([intro, "", *(f"{label}: {value}" for label, value in facts if value), "", f"Review: {review_url}"])
+    return subject, text, html
+
+
+def time_off_decided(name, approved, range_text, days, kind, note, decided_by, profile_url):
+    """To an employee when an admin approves or denies their time off."""
+    word = "approved" if approved else "not approved"
+    subject = f"Time off {word}: {range_text}"
+    intro = f"Your time off for {range_text} ({_days_label(days)}) was {word}" + (f" by {decided_by}." if decided_by else ".")
+    facts = [("Dates", range_text), ("Type", kind), ("Decision", "Approved" if approved else "Not approved"),
+             ("Note", note or None)]
+    body = (_paragraph(f"Hi {_first_name(name)},") + _paragraph(intro) + _summary_card("Time off", facts)
+            + _button("Open my time off", profile_url))
+    html = _banner_page(PROFILE, f"Time off {word}", body, footer=TEAM_FOOTER)
+    text = "\n".join([f"Hi {_first_name(name)},", "", intro, "",
+                      *(f"{label}: {value}" for label, value in facts if value), "", profile_url])
+    return subject, text, html
+
+
+def question_received(employee_name, employee_email, topic, subject_line, message, review_url):
+    """To the supervisor when an employee asks a question from their company profile."""
+    subject = f"Question from {employee_name}: {subject_line}"
+    intro = f"{employee_name} asked a question on their company profile. Reply to this email or answer it on the Requests page."
+    body = (_paragraph(intro) + _summary_card("Question", [("From", f"{employee_name} · {employee_email}"),
+                                                            ("About", topic), ("Subject", subject_line)])
+            + _message_paragraphs(message) + _button("Answer on the Requests page", review_url))
+    html = _banner_page(PROFILE, "New question", body, footer=f"Sent to {BRAND} admins.")
+    text = "\n".join([intro, "", f"From: {employee_name} ({employee_email})", f"About: {topic}",
+                      f"Subject: {subject_line}", "", message, "", f"Answer: {review_url}"])
+    return subject, text, html
+
+
+def question_answered(name, subject_line, answer, answered_by, help_url, updated=False):
+    """To an employee when an admin answers their question."""
+    subject = f"{'Updated answer' if updated else 'Answer'}: {subject_line}"
+    intro = (f"{answered_by or 'Your admin'} {'updated the answer to' if updated else 'answered'} "
+             f"your question “{subject_line}”.")
+    body = (_paragraph(f"Hi {_first_name(name)},") + _paragraph(intro) + _message_paragraphs(answer)
+            + _button("See it on my profile", help_url))
+    html = _banner_page(PROFILE, "Your question was answered", body, footer=TEAM_FOOTER)
+    text = "\n".join([f"Hi {_first_name(name)},", "", intro, "", answer, "", help_url])
+    return subject, text, html
+
+
+def announcement_posted(name, title, body_text, author, url):
+    """To everyone on the Employees list when an admin posts an announcement."""
+    subject = f"{BRAND} announcement: {title}"
+    byline = f"From {author}" if author else f"From the {BRAND} team"
+    body = (_paragraph(f"Hi {_first_name(name)},") + _message_paragraphs(body_text) + _paragraph(byline, muted=True)
+            + _button("Open my company profile", url))
+    html = _banner_page(PROFILE, title, body, footer=TEAM_FOOTER)
+    text = "\n".join([f"Hi {_first_name(name)},", "", title, "", body_text, "", byline, "", url])
+    return subject, text, html
+
+
+def evaluation_shared(name, kind_label, evaluator, url):
+    """To an employee when an admin shares an evaluation with them."""
+    subject = f"Your {kind_label.lower()} is ready"
+    intro = (f"{evaluator or 'Your admin'} shared your {kind_label.lower()} with you. Read it, and print or save it, "
+             "from your company profile.")
+    body = _paragraph(f"Hi {_first_name(name)},") + _paragraph(intro) + _button("Read my evaluation", url)
+    html = _banner_page(PROFILE, f"Your {kind_label.lower()} is ready", body, footer=TEAM_FOOTER)
+    text = "\n".join([f"Hi {_first_name(name)},", "", intro, "", url])
+    return subject, text, html
+
+
+def policy_posted(name, title, url, updated=False):
+    """To everyone on the Employees list when a policy is posted or its text changes."""
+    subject = f"{'Updated policy' if updated else 'New policy'} to read: {title}"
+    intro = (f"“{title}” was {'updated' if updated else 'posted'}. Read it on your company profile and accept it "
+             "there.")
+    body = _paragraph(f"Hi {_first_name(name)},") + _paragraph(intro) + _button("Read the policy", url)
+    html = _banner_page(PROFILE, f"{'Updated' if updated else 'New'} policy: {title}", body, footer=TEAM_FOOTER)
+    text = "\n".join([f"Hi {_first_name(name)},", "", intro, "", url])
+    return subject, text, html
+
+
 def portal_requested(company_name, domain, requester_name, requester_email, console_url):
     """To whoever reviews portals at Flyby: a new request is waiting."""
     subject = f"Company portal to verify: {company_name}"

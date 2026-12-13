@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+{# An evaluation as the employee sees it once shared (Flyby admins only), ready to print. #}
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>{{ evaluation.label }} · {{ evaluation.employee }} · Flyby AI</title>
+  <style>
+    :root { --navy: #13213F; --ink: #1B2232; --ink-2: #323C4E; --muted: #5D6879; --line: #DDE2E9; --edge: #B7C0CD; --cta: #2F64C8; --tint: #F6F7F9; }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px 20px 48px; background: #F2F3F5; color: var(--ink);
+           font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+    .bar { max-width: 8.5in; margin: 0 auto 14px; display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; font-size: 14px; color: var(--muted); }
+    .bar button { padding: 7px 14px; font: inherit; font-weight: 600; color: #fff; background: var(--cta); border: 1px solid var(--cta); border-radius: 4px; cursor: pointer; }
+    .bar strong { color: var(--ink); }
+    .sheet { margin: 0 auto; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .03em; }
+    .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+{% include "portal/_evaluation_css.html" %}
+    @media print {
+      @page { size: letter portrait; margin: .6in; }
+      body { background: #fff; padding: 0; }
+      .bar { display: none; }
+      .sheet { max-width: none; padding: 0; border: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <button type="button" onclick="window.print()">Print or save as PDF</button>
+    <span>{% if evaluation.sharedOn %}<strong>Shared {{ evaluation.sharedOn }}.</strong> This is what {{ evaluation.employee.split()[0] }} sees.{% else %}<strong>Draft.</strong> {{ evaluation.employee.split()[0] }} can't see this until you share it.{% endif %}</span>
+  </div>
+{% include "portal/_evaluation_body.html" %}
+</body>
+</html>

@@ -11,7 +11,27 @@
     .doc-list .what { font-weight: 600; font-size: 14px; }
     .doc-list .when { display: block; font-size: 13px; color: var(--muted); margin-top: 1px; }
     .empty { margin: 10px 0 4px; color: var(--muted); font-size: 14px; }
+    .steps { list-style: none; margin: 0; padding: 6px 0 4px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 24px; }
+    .steps li { display: flex; align-items: flex-start; gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); font-size: 14px; }
+    .steps li:nth-child(-n+2) { border-top: 0; }
+    .steps .tick { flex: none; width: 18px; height: 18px; margin-top: 1px; border-radius: 3px; display: grid; place-items: center;
+                   font-size: 12px; font-weight: 700; border: 1px solid var(--edge); color: transparent; background: #fff; }
+    .steps li.done .tick { color: #fff; background: var(--ok); border-color: var(--ok); }
+    .steps li.done .what { color: var(--muted); }
+    .steps .what a, .steps .what button { margin-left: 6px; }
+    .steps .hint { display: block; font-size: 13px; color: var(--muted); }
+    .progress { font-size: 13px; font-weight: 600; color: var(--muted); }
+    .news { list-style: none; margin: 0; padding: 0; }
+    .news li { padding: 10px 0; border-top: 1px solid var(--line); }
+    .news li:first-child { border-top: 0; }
+    .news .t { font-weight: 600; font-size: 14px; }
+    .news .new { display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 3px; font-size: 11px; font-weight: 700;
+                 color: var(--navy); background: #FFD36B; vertical-align: 1px; }
+    .news .by { display: block; font-size: 13px; color: var(--muted); }
+    .news .x { margin: 4px 0 0; font-size: 14px; color: var(--ink-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .card .foot-link { margin: 8px 0 2px; font-size: 13px; }
     @media (max-width: 960px) { .cols { grid-template-columns: minmax(0, 1fr); } }
+    @media (max-width: 700px) { .steps { grid-template-columns: minmax(0, 1fr); } .steps li:nth-child(2) { border-top: 1px solid var(--line); } }
 {% endblock %}
 {% block main %}
   <h1>Profile</h1>
@@ -24,6 +44,22 @@
   </div>
   {% endif %}
 
+  {% if extras %}
+  {% set all_done = extras.stepsDone == extras.steps|length %}
+  <section class="card" aria-labelledby="steps-h" style="margin-bottom:16px">
+    <h2 id="steps-h">Onboarding checklist <span class="progress">{{ extras.stepsDone }} of {{ extras.steps|length }} done</span></h2>
+    <div class="in">
+      {% if all_done %}<p class="plain">You're all set up.</p>{% endif %}
+      <ul class="steps"{% if all_done %} hidden{% endif %}>
+        {% for step in extras.steps %}
+        <li class="{{ 'done' if step.done }}"><span class="tick" aria-hidden="true">✓</span>
+          <span class="what"><span class="visually-hidden">{{ 'Done: ' if step.done else 'To do: ' }}</span>{{ step.label }}{% if not step.done %}{% if step.href %}<a href="{{ step.href }}">{{ 'Read and accept' if 'polic' in step.href else 'Add it' }}</a>{% elif step.photo %}<button class="linkish" type="button" data-photo-upload>Upload</button>{% endif %}{% if step.hint %}<span class="hint">{{ step.hint }}</span>{% endif %}{% endif %}</span></li>
+        {% endfor %}
+      </ul>
+    </div>
+  </section>
+  {% endif %}
+
   <div class="cols">
     <div class="col">
       <section class="card" aria-labelledby="job-h">
@@ -32,6 +68,7 @@
           <dl class="facts">
             <div><dt>Role</dt><dd>{{ person.role }}</dd></div>
             {% if supervisor %}<div><dt>Supervisor</dt><dd>{{ supervisor }}<span class="hint"><a href="mailto:{{ supervisor_email }}">{{ supervisor_email }}</a></span></dd></div>{% endif %}
+            {% if extras and extras.mentor %}<div><dt>Mentor</dt><dd>{{ extras.mentor.name }}<span class="hint"><a href="mailto:{{ extras.mentor.email }}">{{ extras.mentor.email }}</a></span></dd></div>{% endif %}
             <div><dt>Company</dt><dd>Flyby AI</dd></div>
             <div><dt>Flyby ID</dt><dd class="mono">{{ person.flybyId or '—' }}</dd></div>
             <div><dt>Start date</dt><dd>{{ details.startedOn or 'Not set yet' }}{% if not details.startedOn %}<span class="hint">Your admin sets this. Your timecard weeks count from it.</span>{% endif %}</dd></div>
@@ -45,6 +82,8 @@
         <div class="in">
           <dl class="facts">
             <div><dt>Full name</dt><dd>{{ person.name }}</dd></div>
+            {% if person.preferredName %}<div><dt>Preferred name</dt><dd>{{ person.preferredName }}</dd></div>{% endif %}
+            {% if person.pronouns %}<div><dt>Pronouns</dt><dd>{{ person.pronouns }}</dd></div>{% endif %}
             <div><dt>Personal email</dt><dd>{{ details.email }}</dd></div>
             <div><dt>Portal ID</dt><dd class="mono">{{ person.portalId or '—' }}</dd></div>
             <div><dt>Flyby Google</dt><dd>{% if details.googleEmail %}{{ details.googleEmail }}{% else %}Not linked yet<span class="hint">Once your @{{ sso_domain }} Google account is ready, your admin links it and you'll get an email.</span>{% endif %}</dd></div>
@@ -52,9 +91,43 @@
           </dl>
         </div>
       </section>
+
+      {% if extras %}
+      {% set c = extras.contact %}
+      <section class="card" aria-labelledby="contact-h">
+        <h2 id="contact-h">Contact and emergency <a class="btn quiet small" href="/me/details">{{ 'Edit' if c else 'Add' }}</a></h2>
+        <div class="in">
+          <dl class="facts">
+            <div><dt>Phone</dt><dd>{{ (c.phone if c) or 'Not added' }}</dd></div>
+            <div><dt>Mailing address</dt><dd style="white-space:pre-line">{{ (c.address if c) or 'Not added' }}</dd></div>
+            <div><dt>Emergency contact</dt><dd>{% if c and c.emergencyName %}{{ c.emergencyName }}{% if c.emergencyRelationship %} ({{ c.emergencyRelationship }}){% endif %}<span class="hint">{{ c.emergencyPhone }}{% if c.emergencyEmail %} · {{ c.emergencyEmail }}{% endif %}</span>{% else %}Not added<span class="hint">Who we call if something happens to you at work.</span>{% endif %}</dd></div>
+          </dl>
+        </div>
+      </section>
+      {% endif %}
     </div>
 
     <div class="col">
+      {% if extras %}
+      <section class="card" aria-labelledby="news-h">
+        <h2 id="news-h">Announcements{% if extras.unreadCount %} <span class="pill wait">{{ extras.unreadCount }} new</span>{% endif %}</h2>
+        <div class="in">
+          {% if extras.announcements %}
+          <ul class="news">
+            {% for a in extras.announcements %}
+            <li><span class="t">{{ a.title }}</span>{% if a.unread %}<span class="new">New</span>{% endif %}
+              <span class="by">{{ a.postedOn }}{% if a.author %} · {{ a.author }}{% endif %}</span>
+              <p class="x">{% for para in a.paragraphs %}{{ para | join(' ') }} {% endfor %}</p></li>
+            {% endfor %}
+          </ul>
+          <p class="foot-link"><a href="/me/announcements">Read all announcements</a></p>
+          {% else %}
+          <p class="empty">No announcements yet.</p>
+          {% endif %}
+        </div>
+      </section>
+      {% endif %}
+
       <section class="card" aria-labelledby="hours-h">
         <h2 id="hours-h">Hours <a class="btn small" href="/me/timecard">Open my timecard</a></h2>
         <div class="in">
@@ -65,8 +138,24 @@
             <div><dt>Drafts</dt><dd>{{ hours.drafts or 'None' }}</dd></div>
             <div><dt>This week</dt><dd>{% if details.currentWeek %}Week {{ details.currentWeek }}{% elif details.startedOn %}Week 1 starts {{ details.startedOn }}{% else %}Starts once your start date is set{% endif %}</dd></div>
           </dl>
+          <p class="foot-link"><a href="/me/hours">Hours history and statement</a></p>
         </div>
       </section>
+
+      {% if extras %}
+      <section class="card" aria-labelledby="off-h">
+        <h2 id="off-h">Time off <a class="btn quiet small" href="/me/time-off">Request time off</a></h2>
+        <div class="in">
+          {% if extras.timeOff %}
+          <dl class="facts">
+            {% for t in extras.timeOff %}<div><dt>{{ t.kind }}</dt><dd>{{ t.range }} <span class="pill {{ t.status }}">{{ 'Approved' if t.status == 'approved' else 'Waiting' }}</span></dd></div>{% endfor %}
+          </dl>
+          {% else %}
+          <p class="empty">No upcoming time off.</p>
+          {% endif %}
+        </div>
+      </section>
+      {% endif %}
 
       <section class="card" aria-labelledby="id-h">
         <h2 id="id-h">ID card <a class="btn quiet small" href="/me/card">View ID card</a></h2>
@@ -76,20 +165,25 @@
       <section class="card" aria-labelledby="docs-h">
         <h2 id="docs-h">Documents</h2>
         <div class="in">
-          {% if details.hasLetter or certificates %}
+          {% if details.hasLetter or certificates or (extras and extras.evaluations) %}
           <ul class="doc-list">
             {% if details.hasLetter %}
             <li><span><span class="what">Signed onboarding letter</span><span class="when">PDF</span></span>
                 <a class="btn quiet small" href="/me/letter">Download</a></li>
             {% endif %}
+            {% if extras %}{% for ev in extras.evaluations %}
+            <li><span><span class="what">{{ ev.label }}</span><span class="when">{% if ev.period %}{{ ev.period }} · {% endif %}shared {{ ev.sharedOn }}</span></span>
+                <a class="btn quiet small" href="/me/evaluations/{{ ev.id }}">Open</a></li>
+            {% endfor %}{% endif %}
             {% for certificate in certificates %}
             <li><span><span class="what">Certification of hours</span><span class="when">{{ certificate.number }} · {{ certificate.totalHours }} hours · issued {{ certificate.issuedOn }}</span></span>
                 <a class="btn quiet small" href="{{ certificate.url }}">Download</a></li>
             {% endfor %}
           </ul>
           {% else %}
-          <p class="empty">No documents yet. Your signed onboarding letter and certification letters show up here.</p>
+          <p class="empty">No documents yet. Your signed onboarding letter, certification letters and evaluations show up here.</p>
           {% endif %}
+          {% if extras %}<p class="foot-link"><a href="/me/policies">Company policies</a>{% if extras.policiesDue %} · <strong>{{ extras.policiesDue }} to read and accept</strong>{% endif %}</p>{% endif %}
         </div>
       </section>
     </div>
