@@ -75,6 +75,7 @@
               border: 1px solid var(--fly-border); background: rgba(255, 255, 255, .04); }
   .fly-chip.ok { color: #86efac; border-color: rgba(134, 239, 172, .35); }
   .fly-chip.warn { color: #fcd34d; border-color: rgba(252, 211, 77, .35); }
+  .fly-billing-status .fly-revenue { margin: .7rem 0 0; }
   .fly-billing-status p { color: var(--fly-muted); font-size: .85rem; margin: .6rem 0 0; max-width: 80ch; }
   details.fly-billing { margin-top: .9rem; border-top: 1px solid var(--fly-border); padding-top: .75rem; }
   details.fly-billing > summary { cursor: pointer; font-weight: 700; font-size: .9rem; list-style: none;
@@ -82,7 +83,7 @@
   details.fly-billing > summary::-webkit-details-marker { display: none; }
   details.fly-billing > summary::before { content: "▸"; color: var(--fly-muted); transition: transform .15s ease; }
   details.fly-billing[open] > summary::before { transform: rotate(90deg); }
-  .fly-billing-form { display: grid; grid-template-columns: auto minmax(0, 2fr) repeat(2, minmax(0, 1fr)) auto;
+  .fly-billing-form { display: grid; grid-template-columns: auto minmax(0, 2fr) repeat(3, minmax(0, 1fr)) auto;
                       gap: .55rem; align-items: end; margin-top: .8rem; }
   .fly-billing-form label { display: grid; gap: .3rem; font-size: .72rem; font-weight: 700; color: var(--fly-muted);
                             text-transform: uppercase; letter-spacing: .05em; }
@@ -135,7 +136,13 @@
       <span class="fly-chip {{ 'ok' if b.webhook else 'warn' }}">Stripe webhook: {{ 'set' if b.webhook else 'not set' }}</span>
       <span class="fly-chip">Duffel: {{ b.duffel or 'not set up' }}</span>
       <span class="fly-chip">Monthly invoices: {{ 'automatic on the 1st' if b.auto else 'sent from here' }}</span>
+      <span class="fly-chip ok">Flyby service fee: {{ '%g' | format(b.fee_percent) }}% of every booking</span>
     </div>
+    {% set ty = b.this_year %}
+    <dl class="fly-facts fly-revenue">
+      <div><dt>Booked through Flyby in {{ ty.year }}</dt><dd>${{ '{:,.2f}'.format(ty.booked) }} · {{ ty.bookings }} booking{{ '' if ty.bookings == 1 else 's' }}</dd></div>
+      <div><dt>Flyby service fees in {{ ty.year }}</dt><dd>${{ '{:,.2f}'.format(ty.fees) }}</dd></div>
+    </dl>
     {% if not b.feature %}
       <p>Off: every traveler pays by card. To start, fund Flyby's Duffel balance, add the Stripe keys and set
          COMPANY_BILLING_ENABLED=true on the server (see SERVER.md), then switch billing on per company below.
@@ -144,6 +151,10 @@
       <p>On for the companies switched on below: their travelers book Duffel flights with no card, Flyby's
          Duffel balance pays, and the company gets a Stripe invoice. Keep the Duffel balance topped up.</p>
     {% endif %}
+    <p>How Flyby earns: each booking billed to a company carries Flyby's service fee ({{ '%g' | format(b.fee_percent) }}% unless a
+       company has its own rate below), shown to the traveler before they book and invoiced as its own line. Flights are
+       invoiced at cost plus the fee; hotels and United/Emirates are paid on RouteStack's checkout, so only the fee is invoiced.
+       Travelers paying with their own card carry no fee (the card pays the airline's exact price).</p>
   </div>
 
   {% set pending = rows | selectattr("company._status", "equalto", "pending") | list %}
@@ -226,12 +237,15 @@
             <div><dt>This month</dt><dd>${{ '{:,.2f}'.format(bl.monthSpend) }}{% if bl.limitUsd %} of ${{ '{:,.0f}'.format(bl.limitUsd) }}{% endif %}</dd></div>
             <div><dt>Not billed yet</dt><dd>${{ '{:,.2f}'.format(bl.unbilled.amount) }} · {{ bl.unbilled.count }} booking{{ '' if bl.unbilled.count == 1 else 's' }}</dd></div>
             <div><dt>Owed (open invoices)</dt><dd>${{ '{:,.2f}'.format(bl.outstanding) }}</dd></div>
+            <div><dt>Flyby fee</dt><dd>{{ '%g' | format(bl.feePercent) }}%{% if bl.ownFeePercent is none %} (standard){% else %} (this company's rate){% endif %}</dd></div>
+            <div><dt>{{ bl.thisYear.year }} so far</dt><dd>${{ '{:,.2f}'.format(bl.thisYear.booked) }} booked · ${{ '{:,.2f}'.format(bl.thisYear.fees) }} in fees</dd></div>
           </dl>
           <form class="fly-billing-form" onsubmit="return saveBilling(event, '{{ c.id }}', '{{ c._name | e }}')">
             <label class="inline"><input type="checkbox" name="enabled" {% if bl.switchedOn %}checked{% endif %}> Bill by invoice</label>
             <label>Billing email<input type="email" name="email" value="{{ bl.email }}" placeholder="ap@company.com"></label>
             <label>Monthly limit ($)<input type="number" name="limitUsd" min="1" step="1" value="{{ bl.limitUsd if bl.limitUsd else '' }}" placeholder="No limit"></label>
             <label>Days to pay<input type="number" name="termsDays" min="1" max="90" step="1" value="{{ bl.termsDays }}"></label>
+            <label>Service fee (%)<input type="number" name="feePercent" min="0" max="30" step="0.1" value="{{ '%g' | format(bl.ownFeePercent) if bl.ownFeePercent is not none else '' }}" placeholder="{{ '%g' | format(bl.standardFeePercent) }} (standard)"></label>
             <button class="fly-act" type="submit">Save</button>
           </form>
           {% if bl.unbilled.charges %}
@@ -239,8 +253,9 @@
             <h3>Not billed yet</h3>
             {% for ch in bl.unbilled.charges %}
             <div class="fly-billing-row">
-              <div class="what">{{ ch.description }}<small>{{ ch.traveler or '' }}{% if ch.bookingReference %} · Ref {{ ch.bookingReference }}{% endif %} · booked {{ ch.createdAt[:10] }}</small></div>
-              <div class="amt">{{ ch.currency }} {{ '{:,.2f}'.format(ch.amount) }}</div>
+              <div class="what">{{ ch.description }}<small>{{ ch.traveler or '' }}{% if ch.bookingReference %} · Ref {{ ch.bookingReference }}{% endif %} · booked {{ ch.createdAt[:10] }}
+                · {% if ch.paidBy == 'traveler' %}{{ ch.currency }} {{ '{:,.2f}'.format(ch.amount) }} paid by card, fee only{% else %}{{ ch.currency }} {{ '{:,.2f}'.format(ch.amount) }} + {{ '{:,.2f}'.format(ch.fee) }} fee{% endif %}{% if ch.fee %} ({{ '%g' | format(ch.feePercent or 0) }}%){% endif %}</small></div>
+              <div class="amt">{{ ch.currency }} {{ '{:,.2f}'.format(ch.total) }}</div>
               <button class="fly-act danger" onclick="removeCharge('{{ c.id }}', '{{ ch.id }}')">Remove</button>
             </div>
             {% endfor %}
@@ -257,7 +272,7 @@
             {% for inv in bl.invoices %}
             <div class="fly-billing-row">
               <div class="what">{{ inv.number or 'Invoice' }} · {{ inv.period }} · {{ inv.charges }} booking{{ '' if inv.charges == 1 else 's' }}
-                <small>{% if inv.dueDate %}Due {{ inv.dueDate }} · {% endif %}{{ inv.status | replace('_', ' ') }}{% if inv.error %} · {{ inv.error }}{% endif %}</small></div>
+                <small>{% if inv.fee %}Includes {{ inv.currency }} {{ '{:,.2f}'.format(inv.fee) }} Flyby fees · {% endif %}{% if inv.dueDate %}Due {{ inv.dueDate }} · {% endif %}{{ inv.status | replace('_', ' ') }}{% if inv.error %} · {{ inv.error }}{% endif %}</small></div>
               <div class="amt">{{ inv.currency }} {{ '{:,.2f}'.format(inv.amount) }}</div>
               {% if inv.hostedUrl %}<a href="{{ inv.hostedUrl }}" target="_blank" rel="noopener">View</a>{% endif %}
             </div>
@@ -313,7 +328,8 @@
     if (enabled && !confirm(`Bill ${name} by invoice? Its travelers will book Duffel flights with no card, paid from Flyby's Duffel balance, and ${name} gets a Stripe invoice.`)) return false;
     const button = f.querySelector('button'); button.disabled = true;
     const ok = await billingCall(`/companies/${id}/billing`, {
-      enabled, email: f.email.value.trim(), limitUsd: f.limitUsd.value.trim(), termsDays: f.termsDays.value.trim() }, true);
+      enabled, email: f.email.value.trim(), limitUsd: f.limitUsd.value.trim(), termsDays: f.termsDays.value.trim(),
+      feePercent: f.feePercent.value.trim() }, true);
     if (!ok) button.disabled = false;
     return false;
   }

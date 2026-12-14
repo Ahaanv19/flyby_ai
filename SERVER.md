@@ -105,6 +105,20 @@ For companies Flyby bills by invoice: their travelers book Duffel flights with n
 
 Until `COMPANY_BILLING_ENABLED` is set, nothing changes: every traveler pays by card. You can still prepare companies in the console beforehand.
 
+**How Flyby makes money: the service fee**
+
+Flyby takes a service fee on every booking billed to a company: **5% by default**, so a company that books $300,000 of travel a year pays Flyby $15,000. The more a company books, the more Flyby earns.
+
+- **Where it shows.** The traveler sees the fee and the total before they book. The Stripe invoice lists it as its own line ("Flyby service fee, 5% of $X in bookings on this invoice"). The console shows it on every booking, and shows this year's bookings and fees, both overall (top of Companies) and per company.
+- **Which bookings.**
+  - Duffel flights: Flyby's balance pays the airline. The invoice has the fare plus the fee.
+  - Hotels and United/Emirates (RouteStack): the traveler pays on RouteStack's checkout. Once RouteStack confirms the booking, only the fee goes on the invoice.
+  - A traveler paying with their own card (company not on billing): no fee. Duffel charges the card the airline's exact price and allows no markup.
+  - A United booking made on united.com: no fee. It isn't booked through Flyby.
+- **The rate.** Set `FLYBY_FEE_PERCENT` in `.env` to change the standard rate (blank means 5). To give one company its own rate, use **Service fee (%)** in its Billing section; leave it blank for the standard rate.
+- **Changes aren't retroactive.** Each booking keeps the rate it was booked at, so a change only affects new bookings. Bookings made before the fee existed carry no fee.
+- **Monthly limit.** The fee counts toward a company's monthly limit, because it's part of what they're invoiced.
+
 ## The server
 
 | Item | Value |

@@ -76,8 +76,8 @@ from api.google_api import google_api
 from api.outlook_api import outlook_api
 from api.email_api import email_api
 from api.company_api import company_api, review_portal
-from api.company_billing import billing_api, summary as billing_summary
-from model.billing import BillingCharge, BillingInvoice  # noqa: F401  (tables made by db.create_all)
+from api.company_billing import billing_api, summary as billing_summary, year_totals as billing_year_totals
+from model.billing import BillingCharge, BillingInvoice, ensureBillingColumns  # noqa: F401  (tables made by db.create_all)
 from model.intern import (ADMIN_ROLE, DEFAULT_ROLE, MAX_WEEK, UNDATED_WEEKS, Intern, InternCertificate,
                           InternHours, ensureInternColumns, format_hours, new_flyby_id)
 from model.timecard import Timecard
@@ -509,6 +509,8 @@ def companies_console():
         "webhook": bool(app.config.get("STRIPE_WEBHOOK_SECRET")),
         "duffel": "live" if app.config.get("DUFFEL_LIVE") else ("test" if app.config.get("DUFFEL_ACCESS_TOKEN") else None),
         "auto": bool(app.config.get("BILLING_AUTO_INVOICE")),
+        "fee_percent": app.config.get("FLYBY_FEE_PERCENT", 5.0),
+        "this_year": billing_year_totals(),
     }
     return render_template("companies.html", rows=rows, stats=_system_stats(), billing_status=billing_status)
 
@@ -3660,6 +3662,10 @@ with app.app_context():
         ensurePeopleColumns()
     except Exception as e:
         print(f"Company profile column init: {e}")
+    try:
+        ensureBillingColumns()
+    except Exception as e:
+        print(f"Billing column init: {e}")
     try:
         initUsers()
         initCompanies()

@@ -22,8 +22,20 @@ Guard rails:
 * A booking can never be billed twice (unique supplier order id), and every
   Stripe call is idempotent.
 
-Duffel flights only: hotels and United/Emirates are paid on RouteStack's
-checkout, so they never touch the balance.
+How Flyby makes money: a service fee on every booking billed to a company,
+``FLYBY_FEE_PERCENT`` (5%) by default, or the company's own rate set in the
+console. A company that books $300,000 of travel a year pays $15,000 in fees.
+The fee is shown to the traveler before they book, recorded on each charge,
+and invoiced as its own line ("Flyby service fee, 5% of $X").
+
+* Duffel flights: Flyby's balance pays the airline; the invoice has the fare
+  plus the fee.
+* Hotels and United/Emirates (RouteStack): the traveler pays RouteStack's own
+  checkout, so the cost never touches Flyby's balance; once RouteStack confirms
+  the booking, only Flyby's fee goes on the company's invoice.
+* A traveler paying with their own card (no company billing): the card is
+  charged exactly the airline's price (Duffel allows no markup on card
+  payments), so there is no fee to collect there.
 """
 
 import logging
@@ -35,7 +47,7 @@ from __init__ import db
 from api import stripe_billing
 from api.jwt_authorize import token_required
 from model.base import utcnow
-from model.billing import BillingCharge, BillingInvoice, to_cents
+from model.billing import BillingCharge, BillingInvoice, fee_for, percent_label, to_cents
 from model.company import Company
 from model.security import AuditLog
 
@@ -70,9 +82,35 @@ def billing_settings(company):
         "limitUsd": raw.get("limitUsd"),
         "termsDays": int(raw.get("termsDays") or DEFAULT_TERMS_DAYS),
         "stripeCustomerIds": dict(raw.get("stripeCustomerIds") or {}),
+        # The company's own fee rate, or None for Flyby's standard rate.
+        "feePercent": raw.get("feePercent"),
         "updatedAt": raw.get("updatedAt"),
         "updatedBy": raw.get("updatedBy"),
     }
+
+
+def default_fee_percent():
+    try:
+        return float(current_app.config.get("FLYBY_FEE_PERCENT", 5.0))
+    except (TypeError, ValueError):
+        return 5.0
+
+
+def fee_percent(company):
+    """Flyby's fee for this company: its own rate if one is set, otherwise the standard rate."""
+    own = billing_settings(company)["feePercent"] if company is not None else None
+    if own is None:
+        return default_fee_percent()
+    try:
+        return float(own)
+    except (TypeError, ValueError):
+        return default_fee_percent()
+
+
+def with_fee(company, amount_cents):
+    """``(fee_cents, total_cents)`` for a booking of ``amount_cents`` billed to the company."""
+    fee = fee_for(amount_cents or 0, fee_percent(company))
+    return fee, (amount_cents or 0) + fee
 
 
 def _store(company, billing):
@@ -109,8 +147,18 @@ def save_billing_settings(company, data, admin_uuid):
         return "Days to pay must be a whole number."
     if not 1 <= terms <= 90:
         return "Days to pay must be between 1 and 90."
+    fee = data.get("feePercent", current["feePercent"])
+    if fee in ("", None):
+        fee = None
+    else:
+        try:
+            fee = round(float(fee), 2)
+        except (TypeError, ValueError):
+            return "The service fee must be a percent, like 5."
+        if not 0 <= fee <= 30:
+            return "The service fee must be between 0% and 30%, or blank for the standard rate."
     _store(company, {
-        **current, "enabled": enabled, "email": email, "limitUsd": limit, "termsDays": terms,
+        **current, "enabled": enabled, "email": email, "limitUsd": limit, "termsDays": terms, "feePercent": fee,
         "updatedAt": utcnow().isoformat() + "Z", "updatedBy": admin_uuid,
     })
     db.session.commit()
@@ -144,27 +192,34 @@ def plan_for(user):
         if settings["limitUsd"]:
             remaining = max(0.0, round(settings["limitUsd"] - month_spend_cents(company.id) / 100, 2))
         return {"method": "company_billing", "company": company._name, "remainingUsd": remaining,
-                "limitUsd": settings["limitUsd"]}
+                "limitUsd": settings["limitUsd"], "feePercent": fee_percent(company)}
     if not current_app.config.get("DUFFEL_LIVE") and current_app.config.get("DUFFEL_PAYMENT_TYPE") == "balance":
         return {"method": "test_balance"}
     return {"method": "card"}
 
 
+def _due_sql():
+    """A charge's amount due, in SQL: the cost Flyby paid (none if the traveler paid it) plus the fee."""
+    cost = db.case((BillingCharge._paid_by == "traveler", 0), else_=BillingCharge._amount_cents)
+    return cost + db.func.coalesce(BillingCharge._fee_cents, 0)
+
+
 def month_spend_cents(company_id, now=None):
-    """Everything billed to the company this calendar month (UTC), invoiced or not."""
+    """Everything billed to the company this calendar month (UTC), invoiced or not, fees included."""
     now = now or utcnow()
     start = datetime(now.year, now.month, 1)
-    total = (db.session.query(db.func.coalesce(db.func.sum(BillingCharge._amount_cents), 0))
+    total = (db.session.query(db.func.coalesce(db.func.sum(_due_sql()), 0))
              .filter(BillingCharge._company_id == company_id, BillingCharge._status != "void",
                      BillingCharge._created_at >= start).scalar())
     return int(total or 0)
 
 
 def check_limit(company, amount_cents):
-    """Refuse a booking that would take the company past its monthly limit."""
+    """Refuse a booking that would take the company past its monthly limit (the fee counts too)."""
     limit = billing_settings(company)["limitUsd"]
     if not limit or amount_cents is None:
         return
+    _, amount_cents = with_fee(company, amount_cents)
     spent = month_spend_cents(company.id)
     if spent + amount_cents > round(limit * 100):
         left = max(0, round(limit * 100) - spent) / 100
@@ -215,16 +270,19 @@ def record_charge(company, user, order):
             travel_date = slices[0]["segments"][0]["departing_at"][:10]
         except (IndexError, KeyError, TypeError):
             pass
+        amount = to_cents(order.get("total_amount")) or 0
+        percent = fee_percent(company)
         charge = BillingCharge(
             _company_id=company.id, _user_id=user.uuid, _kind="flight", _description=_describe(order),
             _traveler=traveler[:255] or None, _travel_date=travel_date, _provider="duffel",
             _provider_ref=order_id, _booking_reference=order.get("booking_reference"),
-            _amount_cents=to_cents(order.get("total_amount")) or 0,
+            _amount_cents=amount, _fee_cents=fee_for(amount, percent), _fee_percent=percent, _paid_by="flyby",
             _currency=(order.get("total_currency") or "USD").upper()[:3])
         db.session.add(charge)
         db.session.commit()
         AuditLog.record(user.uuid, "company_billing_charge", True, target_type="company", target_id=company.id,
-                        order_id=order_id, amount=charge._amount_cents, currency=charge._currency)
+                        order_id=order_id, amount=charge._amount_cents, fee=charge._fee_cents,
+                        currency=charge._currency)
         return charge
     except Exception as error:  # noqa: BLE001
         db.session.rollback()
@@ -237,6 +295,53 @@ def record_charge(company, user, order):
                         order_id=order.get("id"), amount=order.get("total_amount"),
                         currency=order.get("total_currency"), error=str(error)[:200])
         return None
+
+
+def record_card_booking(company, user, booking, *, kind, provider, description, traveler=None, travel_date=None):
+    """
+    A booking the traveler paid on the supplier's own checkout (RouteStack):
+    Flyby's fee goes on the company's bill; the cost doesn't (it's already
+    paid). Recorded once per supplier order. Never raises: it must never get
+    in the way of showing the traveler their confirmed booking.
+    """
+    try:
+        order_id = str(booking.get("id") or "").strip()
+        amount = to_cents(booking.get("totalAmount") or booking.get("totalPrice"))
+        if not order_id or not amount:
+            return None
+        ref = f"{provider}:{order_id}"[:64]
+        existing = BillingCharge.query.filter_by(_provider_ref=ref).first()
+        if existing:
+            return existing
+        percent = fee_percent(company)
+        fee = fee_for(amount, percent)
+        if fee <= 0:
+            return None   # no fee for this company: nothing to bill
+        charge = BillingCharge(
+            _company_id=company.id, _user_id=user.uuid, _kind=kind, _description=(description or kind.title())[:255],
+            _traveler=(traveler or "")[:255] or None, _travel_date=travel_date, _provider=provider,
+            _provider_ref=ref, _booking_reference=(booking.get("reference") or booking.get("bookingReference")),
+            _amount_cents=amount, _fee_cents=fee, _fee_percent=percent, _paid_by="traveler",
+            _currency=(booking.get("currency") or booking.get("totalCurrency") or "USD").upper()[:3])
+        db.session.add(charge)
+        db.session.commit()
+        AuditLog.record(user.uuid, "company_billing_fee", True, target_type="company", target_id=company.id,
+                        order_id=ref, amount=amount, fee=fee, currency=charge._currency)
+        return charge
+    except Exception as error:  # noqa: BLE001
+        db.session.rollback()
+        logger.error("COMPANY BILLING: couldn't record the fee for %s booking %s (company %s): %s",
+                     provider, booking.get("id"), getattr(company, "id", "?"), error)
+        return None
+
+
+def fee_note(company, amount):
+    """What the traveler is told about the fee on a booking billed to their company."""
+    percent = fee_percent(company)
+    cents = to_cents(amount) or 0
+    fee, total = with_fee(company, cents)
+    return {"company": company._name, "feePercent": percent, "amount": cents / 100,
+            "fee": fee / 100, "total": total / 100}
 
 
 def remove_charge(company, charge_id, admin_uuid, note=""):
@@ -278,11 +383,7 @@ def _send(company, row, charges):
             ids = {**settings["stripeCustomerIds"], stripe_mode: customer_id}
             _store(company, {**((company._settings or {}).get("billing") or {}), "stripeCustomerIds": ids})
             db.session.commit()
-        lines = [{
-            "id": c.id, "amount_cents": c._amount_cents, "currency": c._currency,
-            "description": " · ".join(x for x in [c._description, c._traveler,
-                                                   f"Ref {c._booking_reference}" if c._booking_reference else ""] if x),
-        } for c in charges]
+        lines = invoice_lines(charges)
         invoice = stripe_billing.send_invoice(
             customer_id=customer_id, invoice_row=row, lines=lines, days_until_due=settings["termsDays"],
             description=f"Flyby travel for {company._name}, {_period_label(row._period)}")
@@ -304,6 +405,41 @@ def _send(company, row, charges):
                   if invoice.get("_send_error") else None)
     db.session.commit()
     return None
+
+
+def _money(cents, currency):
+    symbol = "$" if currency.upper() == "USD" else currency.upper() + " "
+    return f"{symbol}{cents / 100:,.2f}"
+
+
+def invoice_lines(charges):
+    """
+    The Stripe lines for these charges:
+      * each booking Flyby paid for, at its cost
+      * one "Flyby service fee" line for the fees on those bookings
+      * one fee line per booking the traveler paid on the supplier's checkout
+    """
+    lines, flyby_paid = [], []
+    for c in charges:
+        detail = " · ".join(x for x in [c._description, c._traveler,
+                                        f"Ref {c._booking_reference}" if c._booking_reference else ""] if x)
+        if c._paid_by == "traveler":
+            if c._fee_cents:
+                lines.append({"id": c.id, "amount_cents": c._fee_cents, "currency": c._currency,
+                              "description": f"Flyby service fee, {percent_label(c._fee_percent)} of "
+                                             f"{_money(c._amount_cents, c._currency)} (paid by card) · {detail}"})
+            continue
+        lines.append({"id": c.id, "amount_cents": c._amount_cents, "currency": c._currency, "description": detail})
+        flyby_paid.append(c)
+    fees = sum(c._fee_cents or 0 for c in flyby_paid)
+    if fees:
+        rates = {c._fee_percent for c in flyby_paid if c._fee_cents}
+        booked = sum(c._amount_cents for c in flyby_paid)
+        rate = percent_label(rates.pop()) + " of" if len(rates) == 1 else "on"
+        lines.append({"id": "fee", "amount_cents": fees, "currency": flyby_paid[0]._currency,
+                      "description": f"Flyby service fee, {rate} {_money(booked, flyby_paid[0]._currency)} "
+                                     f"in bookings on this invoice"})
+    return lines
 
 
 def invoice_company(company, period, before=None, admin_uuid=None):
@@ -334,7 +470,8 @@ def invoice_company(company, period, before=None, admin_uuid=None):
         by_currency.setdefault(charge._currency, []).append(charge)
     for currency, group in by_currency.items():
         row = BillingInvoice(_company_id=company.id, _period=period, _currency=currency,
-                             _amount_cents=sum(c._amount_cents for c in group), _charge_count=len(group),
+                             _amount_cents=sum(c.due_cents for c in group),
+                             _fee_cents=sum(c._fee_cents or 0 for c in group), _charge_count=len(group),
                              _status="sending", _created_by=admin_uuid)
         db.session.add(row)
         db.session.flush()
@@ -379,6 +516,20 @@ def run_monthly_invoicing(today=None):
 # Summaries (console and the company's own admins)
 # ---------------------------------------------------------------------------
 
+def year_totals(company_id=None, year=None):
+    """This year's bookings billed through Flyby: how many, what they cost, and Flyby's fees on them."""
+    year = year or utcnow().year
+    query = (db.session.query(db.func.count(BillingCharge.id),
+                              db.func.coalesce(db.func.sum(BillingCharge._amount_cents), 0),
+                              db.func.coalesce(db.func.sum(BillingCharge._fee_cents), 0))
+             .filter(BillingCharge._status != "void", BillingCharge._created_at >= datetime(year, 1, 1),
+                     BillingCharge._created_at < datetime(year + 1, 1, 1)))
+    if company_id is not None:
+        query = query.filter(BillingCharge._company_id == company_id)
+    count, booked, fees = query.one()
+    return {"year": year, "bookings": int(count or 0), "booked": int(booked or 0) / 100, "fees": int(fees or 0) / 100}
+
+
 def summary(company, charge_limit=25, invoice_limit=12):
     settings = billing_settings(company)
     unbilled = BillingCharge.query.filter_by(_company_id=company.id, _status="unbilled").all()
@@ -396,9 +547,14 @@ def summary(company, charge_limit=25, invoice_limit=12):
         "email": settings["email"],
         "limitUsd": settings["limitUsd"],
         "termsDays": settings["termsDays"],
+        "feePercent": fee_percent(company),
+        "ownFeePercent": settings["feePercent"],
+        "standardFeePercent": default_fee_percent(),
         "monthSpend": month_spend_cents(company.id) / 100,
-        "unbilled": {"amount": sum(c._amount_cents for c in unbilled) / 100, "count": len(unbilled),
+        "unbilled": {"amount": sum(c.due_cents for c in unbilled) / 100,
+                     "fees": sum(c._fee_cents or 0 for c in unbilled) / 100, "count": len(unbilled),
                      "charges": [c.read() for c in sorted(unbilled, key=lambda c: c._created_at)]},
+        "thisYear": year_totals(company.id),
         "outstanding": outstanding / 100,
         "recentCharges": [c.read() for c in recent],
         "invoices": [i.read() for i in invoices],

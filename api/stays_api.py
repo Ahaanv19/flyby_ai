@@ -178,9 +178,25 @@ def checkout_status():
     rate_id = (data.get("rateId") or "").strip()
     if not routestack.is_rate_id(rate_id):
         return jsonify({"booking": None, "error": "missing_rate"}), 400
-    booking, reason = routestack.find_booking(rate_id, (data.get("guestFamilyName") or "").strip())
+    surname = (data.get("guestFamilyName") or "").strip()
+    booking, reason = routestack.find_booking(rate_id, surname)
     if booking:
         AuditLog.record(g.user_id, "hotel_booked", True, ip_address=_client_ip(),
                         booking_id=booking.get("id"), booking_reference=booking.get("reference"))
-        return jsonify({"booking": booking}), 200
+        billing = None
+        from api import company_billing
+        company = company_billing.billing_company(g.current_user)
+        # RouteStack's list is matched on hotel and dates; the guest's surname
+        # makes it this traveler's stay, so only then does Flyby's fee go on the bill.
+        if company is not None and surname:
+            nights = f"{booking.get('checkInDate')} → {booking.get('checkOutDate')}"
+            charge = company_billing.record_card_booking(
+                company, g.current_user, booking, kind="hotel", provider="routestack",
+                description=f"{booking.get('hotelName') or 'Hotel'} · {nights}", traveler=surname,
+                travel_date=booking.get("checkInDate"))
+            if charge is not None:
+                billing = {"method": "company_billing", "company": company._name,
+                           "feePercent": charge._fee_percent, "fee": charge._fee_cents / 100,
+                           "amount": charge._amount_cents / 100, "paidBy": "traveler"}
+        return jsonify({"booking": booking, "billing": billing}), 200
     return jsonify({"booking": None, "pending": reason is None, "error": reason}), 200

@@ -312,10 +312,12 @@ def offer():
         result = routestack_flights.describe(offer_id)
         if result is None:
             return jsonify({"offer": None, "error": "That fare is no longer available."}), 200
+        _add_fee(result)
         return jsonify({"offer": result}), 200
     result = get_offer(offer_id)
     if result is None:
         return jsonify({"offer": None, "error": "That fare is no longer available."}), 200
+    _add_fee(result)
     # Which of the traveler's frequent flyer numbers this fare accepts; booking
     # adds them (see create_order). Only the last digits go to the browser.
     supported = set(result.get("supportedLoyaltyProgrammes") or [])
@@ -324,6 +326,13 @@ def offer():
         for a in _loyalty_accounts(g.user_id) if a["airline_iata_code"] in supported
     ]
     return jsonify({"offer": result}), 200
+
+
+def _add_fee(offer):
+    """For a traveler billed through their company: Flyby's service fee on this fare, and the total billed."""
+    company = company_billing.billing_company(getattr(g, "current_user", None))
+    if company is not None:
+        offer["companyBilling"] = company_billing.fee_note(company, offer.get("totalAmount") or offer.get("price"))
 
 
 @duffel_api.route('/component-key', methods=['POST'])
@@ -408,14 +417,19 @@ def book():
         g.user_id, "flight_booked", True, ip_address=_client_ip(),
         order_id=order.get("id"), booking_reference=order.get("booking_reference"),
     )
+    billing = None
     if billed_to is not None:
-        company_billing.record_charge(billed_to, g.current_user, order)
+        charge = company_billing.record_charge(billed_to, g.current_user, order)
+        billing = {"method": "company_billing", "company": billed_to._name,
+                   **company_billing.fee_note(billed_to, order.get("total_amount"))}
+        if charge is not None:
+            billing.update(fee=charge._fee_cents / 100, total=charge.due_cents / 100,
+                           feePercent=charge._fee_percent)
     # The ticket exists and the card is charged; the confirmation email follows
     # on its own and can't affect either.
     notify.flight_booked(g.current_user, order)
     return jsonify({
-        "billing": ({"method": "company_billing", "company": billed_to._name}
-                    if billed_to is not None else None),
+        "billing": billing,
         "order": {
             "id": order.get("id"),
             "bookingReference": order.get("booking_reference"),
@@ -460,9 +474,33 @@ def checkout_status():
     flight_id = (data.get("flightId") or "").strip()
     if not routestack_flights.is_flight_id(flight_id):
         return jsonify({"order": None, "error": "missing_flight"}), 400
-    order, reason = routestack_flights.find_booking(flight_id, (data.get("travelerFamilyName") or "").strip())
+    surname = (data.get("travelerFamilyName") or "").strip()
+    order, reason = routestack_flights.find_booking(flight_id, surname)
     if order:
         AuditLog.record(g.user_id, "flight_booked", True, ip_address=_client_ip(), provider="routestack",
                         order_id=order.get("id"), booking_reference=order.get("bookingReference"))
-        return jsonify({"order": order}), 200
+        billing = None
+        company = company_billing.billing_company(g.current_user)
+        # RouteStack's list is matched on the itinerary; the surname makes it
+        # this traveler's booking, so only then does Flyby's fee go on the bill.
+        if company is not None and surname:
+            flight = routestack_flights.describe(flight_id) or {}
+            words = [f"{flight.get('airline') or 'Flight'} {flight.get('flightNumber') or ''}".strip()]
+            if flight.get("origin") and flight.get("destination"):
+                words.append(f"{flight['origin']} → {flight['destination']}"
+                             + (" (round trip)" if flight.get("tripType") == "round_trip" else ""))
+            leaves = (flight.get("departingAt") or "")[:10] or None
+            if leaves:
+                words.append(leaves)
+            guest = order.get("passengers") or []
+            traveler = " ".join(x for x in [(guest[0].get("given_name") if guest else ""),
+                                             (guest[0].get("family_name") if guest else "")] if x) or surname
+            charge = company_billing.record_card_booking(
+                company, g.current_user, order, kind="flight", provider="routestack",
+                description=" · ".join(words), traveler=traveler, travel_date=leaves)
+            if charge is not None:
+                billing = {"method": "company_billing", "company": company._name,
+                           "feePercent": charge._fee_percent, "fee": charge._fee_cents / 100,
+                           "amount": charge._amount_cents / 100, "paidBy": "traveler"}
+        return jsonify({"order": order, "billing": billing}), 200
     return jsonify({"order": None, "pending": reason is None, "error": reason}), 200

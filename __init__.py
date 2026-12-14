@@ -336,6 +336,13 @@ app.config['ROUTESTACK_FLIGHT_AIRLINES'] = os.environ.get('ROUTESTACK_FLIGHT_AIR
 app.config['COMPANY_BILLING_ENABLED'] = (
     os.environ.get('COMPANY_BILLING_ENABLED', '').lower() in ('1', 'true', 'yes')
 )
+# Flyby's revenue: a service fee, as a percent of every booking billed to a
+# company (cost + fee on the monthly invoice). 5 means 5%. A company can be
+# given its own rate in the console (/companies -> Billing); blank uses this.
+try:
+    app.config['FLYBY_FEE_PERCENT'] = min(max(float(os.environ.get('FLYBY_FEE_PERCENT') or 5), 0.0), 30.0)
+except ValueError:
+    app.config['FLYBY_FEE_PERCENT'] = 5.0
 # Stripe: a restricted key (rk_live_… / rk_test_…) with Customers and Invoices
 # write access, and the signing secret of the webhook at
 # /api/billing/stripe/webhook (whsec_…).
