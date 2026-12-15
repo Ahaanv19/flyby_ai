@@ -830,6 +830,10 @@ a{color:var(--link)}a:focus-visible{outline:2px solid var(--cta);outline-offset:
 .help{font-size:14px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;text-underline-offset:3px}
 .links{margin:32px 0 0;display:grid;gap:10px}
 .links a{font-size:13px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;text-underline-offset:3px}
+.linkbtn{justify-self:start;padding:0;font-size:13px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;
+color:var(--link);background:none;border-radius:3px;text-decoration:underline;text-underline-offset:3px}
+.linkbtn:hover{background:none;color:var(--link)}
+.hint-below{margin:18px 0 0;font-size:13px}
 .copy{margin:30px 0 0;padding-top:16px;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
 .err{margin:0 0 18px;padding:11px 14px;font-size:14px;color:var(--bad);background:var(--bad-soft);border:1px solid #FECACA;border-radius:10px}
 .ok{margin:0 0 18px;padding:11px 14px;font-size:14px;color:#166534;background:#F0FDF4;border:1px solid #BBF7D0;border-radius:10px}
@@ -948,6 +952,44 @@ def _post_to_google(acs, saml_response, relay_state, as_email=None):
     return _page("Signing in", body, nonce=nonce)
 
 
+def _remembered_user(account):
+    """
+    ``(ready, user)`` for a remembered login: whether it can answer Google (it
+    has a Google account linked and still belongs to someone), and its website
+    account. An employee's login has no website account (``user`` is None);
+    it's theirs through the Employees page.
+    """
+    from model.user import User
+    if not account._google_email:
+        return False, None
+    user = User.by_uuid(account._user_id) if account._user_id else None
+    return (user is not None or Intern.for_portal_account(account.id) is not None), user
+
+
+def _send_remembered(context, account, user):
+    """Answer Google for the login this browser remembers."""
+    _signed_in(account, user, remembered=True)
+    saml_response = build_response(context, account._google_email)
+    AuditLog.record(user.uuid if user else None, "sso_portal_sign_in", True, ip_address=_client_ip(),
+                    google_email=account._google_email, remembered=True, portal_id=account._portal_id)
+    return _post_to_google(context["acs"], saml_response, context.get("rs") or "", as_email=account._google_email)
+
+
+def _choose_page(context_token, account):
+    """This browser is signed in to the portal already: continue as that login, or use a different one."""
+    body = ("<h2>Continue to Google?</h2>"
+            "<p>This browser is signed in to the portal as "
+            f'<strong class="mono">{escape(account._portal_id)}</strong> '
+            f"({escape(account._google_email)}).</p>"
+            '<form method="post" action="/sso/saml/continue">'
+            f'<input type="hidden" name="ctx" value="{escape(context_token, quote=True)}">'
+            '<div class="actions"><button type="submit" name="choice" value="continue" autofocus>Continue</button></div>'
+            '<div class="links"><button type="submit" name="choice" value="other" class="linkbtn">'
+            "Use a different login</button></div></form>"
+            "<p class=\"hint-below\">Not you? Choose “Use a different login”, and this browser forgets that sign-in.</p>")
+    return _page("Continue to Google", body)
+
+
 def _serializer():
     return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt="flyby-sso-portal")
 
@@ -994,21 +1036,46 @@ def saml_sign_in():
     context = {"rid": saml_request["id"], "acs": saml_request["acs"], "aud": audience, "rs": relay_state}
     token = _serializer().dumps(context)
 
-    # Signed in on this browser in the last 12 hours: straight back to Google.
+    # Signed in on this browser in the last 12 hours. Google's request doesn't
+    # say which account the person typed, so the remembered login never answers
+    # by itself: they choose "Continue" or "Use a different login". (On a shared
+    # computer, the next person would otherwise be sent to Google as the last.)
     account = None if saml_request["force"] else remembered_account()
     if account and saml_request["subject"] and saml_request["subject"] != (account._google_email or "").lower():
         account = None  # Google is asking about a different person
-    if account and account._google_email:
-        from model.user import User
-        user = User.by_uuid(account._user_id)
-        # An employee's login has no website account; it's theirs through the Employees page.
-        if user is not None or Intern.for_portal_account(account.id) is not None:
-            _signed_in(account, user, remembered=True)
-            saml_response = build_response(context, account._google_email)
-            AuditLog.record(user.uuid if user else None, "sso_portal_sign_in", True, ip_address=_client_ip(),
-                            google_email=account._google_email, remembered=True, portal_id=account._portal_id)
-            return _post_to_google(context["acs"], saml_response, relay_state, as_email=account._google_email)
+    if account:
+        ready, user = _remembered_user(account)
+        if ready:
+            if saml_request["subject"]:
+                # Google named this very person, so there's nothing to choose.
+                return _send_remembered(context, account, user)
+            return _choose_page(token, account)
     return _login_page(token)
+
+
+@sso_portal.route("/saml/continue", methods=["POST"])
+@limiter.limit("30 per minute; 200 per hour")
+def saml_continue():
+    """The choice on "Continue to Google?": go on as the remembered login, or sign in as someone else."""
+    if not _https_ok():
+        return _error_page("This page only works over a secure (https) connection.")
+    token = request.form.get("ctx", "")
+    try:
+        context = _serializer().loads(token, max_age=CONTEXT_MAX_AGE)
+    except BadSignature:
+        return _error_page("This sign-in page expired. Go back to Google and sign in again.")
+    if not _audience_for(context.get("acs", ""), context.get("aud", "")):
+        return _error_page("This sign-in request isn't from Google for this domain.")
+    if request.form.get("choice") == "continue":
+        account = remembered_account()
+        if account is not None:
+            ready, user = _remembered_user(account)
+            if ready:
+                return _send_remembered(context, account, user)
+        # The remembered sign-in ended meanwhile (expired, password changed): sign in as usual.
+        return _login_page(token)
+    # "Use a different login": this browser forgets the last one, and the form opens.
+    return forget(_login_page(token))
 
 
 @sso_portal.route("/saml/resume", methods=["GET"])
