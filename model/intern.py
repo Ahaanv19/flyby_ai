@@ -199,6 +199,21 @@ class InternCertificate(db.Model):
         }
 
 
+class InternDocument(db.Model):
+    """A PDF kept in someone's Documents on their company profile, such as a copy
+    of an offer email. Only that person (or an admin viewing as them) can open it."""
+    __tablename__ = 'intern_documents'
+
+    id = db.Column(db.String(36), primary_key=True, default=new_uuid)
+    _intern_id = db.Column(db.String(36), nullable=False, index=True)
+    _title = db.Column(db.String(120), nullable=False)
+    _detail = db.Column(db.String(160), nullable=True)
+    _filename = db.Column(db.String(120), nullable=False)
+    _file_path = db.Column(db.String(255), nullable=False)       # relative to the instance folder
+    _added_by = db.Column(db.String(36), nullable=True)
+    _added_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+
+
 def new_flyby_id():
     """A random 8-digit Flyby ID no one has (never starts with 0)."""
     low = 10 ** (FLYBY_ID_DIGITS - 1)

@@ -79,7 +79,7 @@ from api.company_api import company_api, review_portal
 from api.company_billing import billing_api, summary as billing_summary, year_totals as billing_year_totals
 from model.billing import BillingCharge, BillingInvoice, ensureBillingColumns  # noqa: F401  (tables made by db.create_all)
 from model.intern import (ADMIN_ROLE, DEFAULT_ROLE, MAX_WEEK, UNDATED_WEEKS, Intern, InternCertificate,
-                          InternHours, ensureInternColumns, format_hours, new_flyby_id)
+                          InternDocument, InternHours, ensureInternColumns, format_hours, new_flyby_id)
 from model.timecard import Timecard
 from model.people import (EVALUATION_AREAS, EVALUATION_KINDS, GOAL_STATUSES, HELP_TOPICS, NO_MENTOR, POLICY_AUDIENCES,
                           RATING_LABELS, TIME_OFF_KINDS, Announcement, AnnouncementRead, EmployeeDetails, Evaluation,
@@ -661,6 +661,23 @@ def _store_intern_letter(intern, filename, data):
     intern._letter_filename = (secure_filename(filename or "") or "onboarding-letter.pdf")[:255]
     intern._letter_size = len(data)
     intern._letter_path = os.path.relpath(path, app.instance_path)
+
+
+def _store_employee_document(intern, title, filename, data, detail=None, added_by=None):
+    """Keep a PDF in someone's Documents (instance/interns/<id>/documents/). Returns the record."""
+    import uuid
+    from werkzeug.utils import secure_filename
+    if not data.startswith(b"%PDF"):
+        raise ValueError("Documents must be PDFs")
+    name = (secure_filename(filename or "") or "document.pdf")[:120]
+    folder = os.path.join(app.instance_path, "interns", intern.id, "documents")
+    path = _private_write(folder, f"{uuid.uuid4().hex}.pdf", data)
+    document = InternDocument(_intern_id=intern.id, _title=title[:120], _detail=(detail or None),
+                              _filename=name, _file_path=os.path.relpath(path, app.instance_path),
+                              _added_by=added_by)
+    db.session.add(document)
+    db.session.commit()
+    return document
 
 
 def _send_private_pdf(relative_path, download_name):
@@ -1480,6 +1497,10 @@ def employee_profile():
                      "url": url_for('employee_certificate', certificate_id=certificate.id)}
                     for certificate in InternCertificate.query.filter_by(_intern_id=employee.id)
                     .order_by(InternCertificate._issued_at.desc()).all()]
+    documents = [{"title": document._title, "detail": document._detail or "PDF",
+                  "url": url_for('employee_document', document_id=document.id)}
+                 for document in InternDocument.query.filter_by(_intern_id=employee.id)
+                 .order_by(InternDocument._added_at.desc()).all()]
     details = {
         "email": employee._email, "googleEmail": account._google_email if account else None,
         "processedOn": _local_date(employee._email_sent_at) if employee.processed else None,
@@ -1489,7 +1510,7 @@ def employee_profile():
         "currentWeek": week_for(employee._start_date, _local_today(), MAX_WEEK),
     }
     return _render_portal("portal/profile.html", account, employee, is_admin, active="profile", details=details,
-                          hours=_hours_summary(employee), certificates=certificates,
+                          hours=_hours_summary(employee), certificates=certificates, documents=documents,
                           supervisor=_supervisor_for(account, employee), supervisor_email=SUPERVISOR_EMAIL,
                           admin_onboarding=ADMIN_ONBOARDING_LABEL, extras=_profile_extras(account, employee))
 
@@ -1875,6 +1896,18 @@ def employee_certificate(certificate_id):
     if certificate is None or certificate._intern_id != employee.id:
         abort(404)
     return _send_private_pdf(certificate._file_path, _certificate_filename(employee))
+
+
+@app.route('/me/documents/<document_id>')
+def employee_document(document_id):
+    """A PDF kept in the signed-in person's Documents (for example a copy of an offer email)."""
+    _account, employee, _is_admin = _portal_person()
+    if employee is None:
+        return _portal_signed_out()
+    document = db.session.get(InternDocument, document_id)
+    if document is None or document._intern_id != employee.id:
+        abort(404)
+    return _send_private_pdf(document._file_path, document._filename)
 
 
 @app.route('/employees/<intern_id>/view-as', methods=['POST'])

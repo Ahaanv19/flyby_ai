@@ -165,12 +165,16 @@
       <section class="card" aria-labelledby="docs-h">
         <h2 id="docs-h">Documents</h2>
         <div class="in">
-          {% if details.hasLetter or certificates or (extras and extras.evaluations) %}
+          {% if details.hasLetter or documents or certificates or (extras and extras.evaluations) %}
           <ul class="doc-list">
             {% if details.hasLetter %}
             <li><span><span class="what">Signed onboarding letter</span><span class="when">PDF</span></span>
                 <a class="btn quiet small" href="/me/letter">Download</a></li>
             {% endif %}
+            {% for document in documents %}
+            <li><span><span class="what">{{ document.title }}</span><span class="when">{{ document.detail }}</span></span>
+                <a class="btn quiet small" href="{{ document.url }}">Open</a></li>
+            {% endfor %}
             {% if extras %}{% for ev in extras.evaluations %}
             <li><span><span class="what">{{ ev.label }}</span><span class="when">{% if ev.period %}{{ ev.period }} · {% endif %}shared {{ ev.sharedOn }}</span></span>
                 <a class="btn quiet small" href="/me/evaluations/{{ ev.id }}">Open</a></li>
