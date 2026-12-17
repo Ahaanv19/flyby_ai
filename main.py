@@ -611,7 +611,7 @@ HOURS_APPROVER_EMAIL = os.getenv("HOURS_APPROVER_EMAIL", INTERN_REPLY_TO)
 # What an admin's profile shows for Onboarding (admins have no onboarding letter to process).
 ADMIN_ONBOARDING_LABEL = os.getenv("ADMIN_ONBOARDING_LABEL", "Cofounder")
 # The supervisor named on every company profile and ID card (not on the supervisor's own).
-SUPERVISOR_NAME = os.getenv("SUPERVISOR_NAME", "Ahaan K Vaidyanathan")
+SUPERVISOR_NAME = os.getenv("SUPERVISOR_NAME", "Ahaan Vaidyanathan")
 SUPERVISOR_EMAIL = os.getenv("SUPERVISOR_EMAIL", INTERN_REPLY_TO)
 MAX_PHOTO_BYTES = 8 * 1024 * 1024
 PHOTO_SIZE = 320                          # profile photos are kept as 320×320 JPEGs
