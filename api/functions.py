@@ -11,7 +11,6 @@ Endpoints:
     POST /functions/v1/twofa-verify-sms       check a verification code
     POST /functions/v1/twofa-disable          turn 2FA off
     GET  /functions/v1/search-travel          flight / hotel search
-    POST /functions/v1/parse-confirmation     pasted airline confirmation -> booking details
     POST /functions/v1/assess-calendar        calendar events -> which ones need a trip
     POST /functions/v1/transcribe             voice note -> text
     POST /functions/v1/audit-login            record a sign-in from the client
@@ -33,7 +32,6 @@ from api.travel_search import search as run_travel_search
 from api.trip_reasoning import reason_about_trip
 from api.nl_search import parse_search as run_parse_search
 from api.chat_ai import detect_trip as run_detect_trip
-from api.confirmation_parser import MAX_CHARS as CONFIRMATION_MAX_CHARS, parse_confirmation as run_parse_confirmation
 from api.calendar_planner import assess_events as run_assess_events
 from model.base import new_uuid, utcnow
 from model.mfa import MfaCredential, PendingVerification
@@ -527,25 +525,6 @@ def assess_calendar():
     data = request.get_json(silent=True) or {}
     assessments, engine = run_assess_events(data.get("events"), home=_clean(data.get("home"), 80))
     return jsonify({"assessments": assessments, "engine": engine}), 200
-
-
-# ---------------------------------------------------------------------------
-# Bookings made on an airline's own site
-# ---------------------------------------------------------------------------
-
-@functions_api.route('/parse-confirmation', methods=['POST'])
-@token_required()
-def parse_confirmation():
-    """
-    Read a confirmation email the traveler pasted.
-
-    Returns ``{booking: {...}, engine}`` with only the fields found in the text
-    — an empty ``booking`` when nothing could be read, so the traveler types the
-    details instead. The text is read and discarded; it is not stored.
-    """
-    data = request.get_json(silent=True) or {}
-    booking, engine = run_parse_confirmation(_clean(data.get("text"), CONFIRMATION_MAX_CHARS))
-    return jsonify({"booking": booking, "engine": engine}), 200
 
 
 # ---------------------------------------------------------------------------
