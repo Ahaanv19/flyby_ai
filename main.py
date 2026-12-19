@@ -81,10 +81,9 @@ from model.billing import BillingCharge, BillingInvoice, ensureBillingColumns  #
 from model.intern import (ADMIN_ROLE, DEFAULT_ROLE, MAX_WEEK, UNDATED_WEEKS, Intern, InternCertificate,
                           InternDocument, InternHours, ensureInternColumns, format_hours, new_flyby_id)
 from model.timecard import Timecard
-from model.people import (EVALUATION_AREAS, EVALUATION_KINDS, GOAL_STATUSES, HELP_TOPICS, NO_MENTOR, POLICY_AUDIENCES,
+from model.people import (EVALUATION_AREAS, EVALUATION_KINDS, GOAL_STATUSES, HELP_TOPICS, NO_MENTOR,
                           RATING_LABELS, TIME_OFF_KINDS, Announcement, AnnouncementRead, EmployeeDetails, Evaluation,
-                          HelpRequest, LearningGoal, Policy, PolicyAck, TimeOff, accepted_versions, ensurePeopleColumns,
-                          paragraphs, policies_due, text_blocks, unread_announcements)
+                          HelpRequest, LearningGoal, TimeOff, ensurePeopleColumns, paragraphs, unread_announcements)
 from model.people import (FIRST_WEEK_DAYS, FIRST_WEEK_MAX, MENTOR_NOTE_MAX, REFLECTION_FIELDS, REFLECTION_MAX,
                           ClockPunch, FirstWeekPlan, MentorNote, PortalReminder, ReflectionReply, WeeklyReflection)
 
@@ -1454,9 +1453,9 @@ def _viewing_as(employee):
 def _render_portal(template, account, employee, is_admin, **context):
     from api.sso_portal import domain as sso_domain
     viewing_as = {"viewer": current_user.name or current_user.uid} if _viewing_as(employee) else None
-    nav = {"policiesDue": 0, "unread": 0}
+    nav = {"unread": 0}
     try:
-        nav = {"policiesDue": len(policies_due(employee)), "unread": len(unread_announcements(employee.id))}
+        nav = {"unread": len(unread_announcements(employee.id))}
     except Exception as error:  # noqa: BLE001 — the tab counts are a nicety; the page opens without them
         db.session.rollback()
         app.logger.warning("profile tab counts unavailable: %s", error)
@@ -1970,7 +1969,8 @@ def employee_logout():
 #
 # Contact and emergency details, an onboarding checklist, time off, hours
 # history with a printable statement, learning goals and evaluations, a
-# mentor, questions for an admin, announcements and a policy library.
+# mentor, questions for an admin and announcements. (The Policies tab was
+# removed 2026-12-18: the signed onboarding letter covers it. Its tables stay.)
 # Everything lives in NEW tables: nothing here changes an employee row, a
 # portal login, a timecard or approved hours. Employees use these from
 # /me/...; admins manage them from the console (/employees/...).
@@ -2171,7 +2171,7 @@ def _shared_evaluations(employee):
             .order_by(Evaluation._shared_at.desc()).all())
 
 
-def _onboarding_steps(account, employee, details, due):
+def _onboarding_steps(account, employee, details):
     """The checklist on the profile, each step ticked from what's actually on file."""
     steps = [
         {"label": "Set up your portal login", "done": bool(account and not account._setup_pending)},
@@ -2182,8 +2182,6 @@ def _onboarding_steps(account, employee, details, due):
         {"label": "Flyby Google account linked", "done": bool(account and account._google_email),
          "hint": "Your admin links it once it's made. You'll get an email."},
     ]
-    if Policy.active_for(employee):
-        steps.append({"label": "Read and accept company policies", "done": not due, "href": "/me/policies"})
     return steps
 
 
@@ -2191,10 +2189,9 @@ def _profile_extras(account, employee):
     """The new cards on the profile page, or None if they can't be read: the profile still opens as before."""
     try:
         details = EmployeeDetails.of(employee.id)
-        due = policies_due(employee)
         unread = {item.id for item in unread_announcements(employee.id)}
         latest = Announcement.query.order_by(Announcement._created_at.desc()).limit(3).all()
-        steps = _onboarding_steps(account, employee, details, due)
+        steps = _onboarding_steps(account, employee, details)
         upcoming = (TimeOff.query.filter(TimeOff._intern_id == employee.id, TimeOff._last_day >= _local_today(),
                                          TimeOff._status.in_((TimeOff.PENDING, TimeOff.APPROVED)))
                     .order_by(TimeOff._first_day).limit(3).all())
@@ -2203,7 +2200,7 @@ def _profile_extras(account, employee):
             "mentor": _mentor_view(_mentor_for(employee, details)),
             "steps": steps, "stepsDone": sum(1 for step in steps if step["done"]),
             "announcements": [_announcement_view(item, item.id in unread) for item in latest],
-            "unreadCount": len(unread), "policiesDue": len(due),
+            "unreadCount": len(unread),
             "evaluations": [{"id": item.id, "label": item.kind_label, "period": item._period,
                              "sharedOn": _local_date(item._shared_at)} for item in _shared_evaluations(employee)],
             "timeOff": [_time_off_view(item) for item in upcoming],
@@ -2493,75 +2490,13 @@ def employee_evaluation(evaluation_id):
                           evaluation=_evaluation_view(item, employee))
 
 
-# --- policies ----------------------------------------------------------------------------
-
-def _policy_views(employee):
-    accepted = accepted_versions(employee.id)
-    acked_at = {(ack._policy_id, ack._version): ack._acked_at
-                for ack in PolicyAck.query.filter_by(_intern_id=employee.id).all()}
-    views = []
-    for policy in Policy.active_for(employee):
-        current = accepted.get(policy.id, 0) >= policy._version
-        letter = not current and policy.covered_by_letter(employee)
-        views.append({"id": policy.id, "title": policy._title, "version": policy._version,
-                      "accepted": current or letter, "letter": letter,
-                      "acceptedOn": _local_date(acked_at[(policy.id, policy._version)]) if current else None,
-                      "changed": not letter and 0 < accepted.get(policy.id, 0) < policy._version,
-                      "updatedOn": _local_date(policy._updated_at)})
-    return views
-
+# --- old Policies tab ----------------------------------------------------------------------
 
 @app.route('/me/policies')
-def employee_policies():
-    person, response = _portal_page()
-    if response:
-        return response
-    account, employee, is_admin = person
-    return _render_portal("portal/policies.html", account, employee, is_admin, active="policies",
-                          policies=_policy_views(employee))
-
-
 @app.route('/me/policies/<policy_id>')
-def employee_policy(policy_id):
-    person, response = _portal_page()
-    if response:
-        return response
-    account, employee, is_admin = person
-    policy = db.session.get(Policy, policy_id)
-    if policy is None or not policy._active or not policy.applies_to(employee):
-        abort(404)
-    view = next(item for item in _policy_views(employee) if item["id"] == policy.id)
-    return _render_portal("portal/policy.html", account, employee, is_admin, active="policies",
-                          policy={**view, "blocks": text_blocks(policy._body)})
-
-
-@app.route('/me/policies/<policy_id>/accept', methods=['POST'])
-@limiter.limit(PROFILE_ACTION_LIMIT)
-def employee_accept_policy(policy_id):
-    """Accept the current version of a policy. Only the person themselves: not an admin who opened their profile."""
-    person, body, error = _profile_post()
-    if error:
-        return error
-    _account, employee, _is_admin = person
-    if _viewing_as(employee):
-        first = (employee._name.split() or ["they"])[0]
-        return jsonify({'error': f'Only {first} can accept a policy, signed in as themselves.'}), 403
-    policy = db.session.get(Policy, policy_id)
-    if policy is None or not policy._active or not policy.applies_to(employee):
-        return jsonify({'error': 'That policy isn\'t posted any more.'}), 404
-    if policy.covered_by_letter(employee):
-        return jsonify({'message': 'No need to accept this one: you signed your onboarding letter.'}), 200
-    if str(body.get("version")) != str(policy._version):
-        return jsonify({'error': 'This policy was updated while you had it open. Reload the page, read the new '
-                                 'version and accept it again.'}), 409
-    if body.get("agree") is not True:
-        return jsonify({'error': 'Tick the box to confirm you read it.'}), 400
-    if PolicyAck.query.filter_by(_policy_id=policy.id, _intern_id=employee.id, _version=policy._version).first():
-        return jsonify({'message': 'You already accepted this policy.'}), 200
-    db.session.add(PolicyAck(_policy_id=policy.id, _intern_id=employee.id, _version=policy._version,
-                             _ip=(request.remote_addr or "")[:64] or None))
-    db.session.commit()
-    return jsonify({'message': f'Accepted: {policy._title}.'}), 200
+def employee_policies(policy_id=None):
+    """The Policies tab is gone (the signed onboarding letter covers it); old links and emails open the profile."""
+    return redirect('/me')
 
 
 # --- questions ----------------------------------------------------------------------------
@@ -2653,21 +2588,12 @@ def _people_admin_page(template, **context):
 @admin_required
 @ip_allowlist()
 def employees_manage(intern_id):
-    """One person's record: contact and emergency details, mentor, goals, evaluations, time off, questions
-    and which policies they accepted."""
+    """One person's record: contact and emergency details, mentor, goals, evaluations, time off and
+    questions."""
     intern = _intern_or_404(intern_id)
     if intern is None:
         abort(404)
     details = EmployeeDetails.of(intern.id)
-    accepted = accepted_versions(intern.id)
-    acked_at = {(ack._policy_id, ack._version): ack._acked_at
-                for ack in PolicyAck.query.filter_by(_intern_id=intern.id).all()}
-    policies = [{"title": policy._title, "version": policy._version,
-                 "letter": accepted.get(policy.id, 0) < policy._version and policy.covered_by_letter(intern),
-                 "accepted": accepted.get(policy.id, 0) >= policy._version,
-                 "acceptedOn": (_local_date(acked_at[(policy.id, policy._version)])
-                                if accepted.get(policy.id, 0) >= policy._version else None)}
-                for policy in Policy.active_for(intern)]
     evaluations = (Evaluation.query.filter_by(_intern_id=intern.id).order_by(Evaluation._created_at.desc()).all())
     time_off = TimeOff.query.filter_by(_intern_id=intern.id).order_by(TimeOff._first_day.desc()).all()
     questions = HelpRequest.query.filter_by(_intern_id=intern.id).order_by(HelpRequest._created_at.desc()).all()
@@ -2681,7 +2607,7 @@ def employees_manage(intern_id):
         goals=_goal_views(intern), goal_statuses=GOAL_STATUSES,
         evaluations=[_evaluation_view(item, intern) for item in evaluations],
         time_off=[_time_off_view(item, intern) for item in time_off],
-        questions=[_question_view(item, intern) for item in questions], policies=policies,
+        questions=[_question_view(item, intern) for item in questions],
         hours=_hours_summary(intern), documents=_console_documents(intern), first_week=_first_week_editor(intern),
         reflections=[_reflection_view(item, intern) for item in WeeklyReflection.query.filter_by(_intern_id=intern.id)
                      .order_by(WeeklyReflection._week.desc()).all() if not item.is_empty],
@@ -3140,146 +3066,15 @@ def employees_delete_announcement(announcement_id):
     return jsonify({'message': 'Announcement removed from everyone\'s profile.'}), 200
 
 
-# --- console: policies -------------------------------------------------------------------------
+# --- console: old Policies page --------------------------------------------------------------
 
 @app.route('/employees/policies')
 @login_required
 @admin_required
 @ip_allowlist()
 def employees_policies():
-    people = Intern.query.order_by(Intern._name).all()
-    acks = PolicyAck.query.all()
-    items = []
-    for policy in Policy.query.order_by(Policy._active.desc(), Policy._created_at).all():
-        current = {ack._intern_id for ack in acks if ack._policy_id == policy.id and ack._version == policy._version}
-        audience = [row for row in people if policy.applies_to(row)]
-        letter = {row.id for row in audience if row.id not in current and policy.covered_by_letter(row)}
-        items.append({"id": policy.id, "title": policy._title, "body": policy._body, "version": policy._version,
-                      "active": policy._active, "updatedOn": _local_date(policy._updated_at),
-                      "audience": policy.audience, "audienceLabel": policy.audience_label, "people": len(audience),
-                      "letterCovers": bool(policy._letter_covers),
-                      "accepted": [row._name + (" (signed letter)" if row.id in letter else "") for row in audience
-                                   if row.id in current or row.id in letter],
-                      "waiting": [row._name for row in audience if row.id not in current and row.id not in letter]})
-    others = _everyone_but_me()
-    return _people_admin_page("employees/policies.html", policies=items, audiences=POLICY_AUDIENCES,
-                              recipients={"everyone": len(others),
-                                          "interns": len([row for row in others if not row.is_admin_row])})
-
-
-def _policy_audience(body, current="everyone"):
-    """The "audience" field: everyone (the default) or interns only."""
-    audience = body.get("audience", current)
-    if audience not in POLICY_AUDIENCES:
-        raise _Invalid("Choose who the policy is for: everyone or interns only.")
-    return audience
-
-
-def _for_whom(audience):
-    return "Everyone sees it" if audience == "everyone" else "Interns see it (admins don't)"
-
-
-def _email_policy(policy, updated):
-    from api.email_templates import policy_posted
-    sent = failed = 0
-    for row in _everyone_but_me():
-        if not policy.applies_to(row) or policy.covered_by_letter(row):
-            continue
-        ok, _problem = _send_people_email(row._email, policy_posted(row._name, policy._title,
-                                                                    _site(f"/me/policies/{policy.id}"), updated=updated),
-                                          "policy_posted")
-        sent, failed = sent + (1 if ok else 0), failed + (0 if ok else 1)
-    return sent, failed
-
-
-@app.route('/employees/policies', methods=['POST'])
-@login_required
-@admin_required
-@ip_allowlist()
-def employees_add_policy():
-    body, error = _console_post()
-    if error:
-        return error
-    try:
-        title = _field(body, "title", 160, "the policy's title", required=True)
-        text = _field(body, "body", 20000, "the policy text", required=True, multiline=True)
-        audience = _policy_audience(body)
-    except _Invalid as problem:
-        return jsonify({'error': str(problem)}), 400
-    policy = Policy(_title=title, _body=text, _version=1, _active=True, _audience=audience,
-                    _letter_covers=body.get("letter") is True, _created_by=current_user.uuid)
-    db.session.add(policy)
-    db.session.commit()
-    AuditLog.record(current_user.uuid, "policy_posted", True, target_type="policy", target_id=policy.id,
-                    audience=audience, letter_covers=policy._letter_covers)
-    message = f'Policy posted. {_for_whom(audience)} on their profile to read and accept.'
-    if policy._letter_covers:
-        message += ' Anyone with a signed onboarding letter on file counts as accepted.'
-    if body.get("email") is True:
-        sent, failed = _email_policy(policy, updated=False)
-        message += f' Emailed {sent} {"person" if sent == 1 else "people"}' + (f', {failed} didn\'t send.' if failed else '.')
-    return jsonify({'message': message}), 201
-
-
-@app.route('/employees/policies/<policy_id>', methods=['POST'])
-@login_required
-@admin_required
-@ip_allowlist()
-def employees_update_policy(policy_id):
-    """Change a policy. A change to its text makes a new version everyone accepts again; earlier acceptances stay on record."""
-    from model.base import utcnow
-    body, error = _console_post()
-    if error:
-        return error
-    policy = db.session.get(Policy, policy_id)
-    if policy is None:
-        return jsonify({'error': 'No such policy.'}), 404
-    action = body.get("action", "edit")
-    if action in ("retire", "restore"):
-        policy._active = action == "restore"
-        policy._updated_at = utcnow()
-        db.session.commit()
-        AuditLog.record(current_user.uuid, f"policy_{action}d", True, target_type="policy", target_id=policy.id)
-        return jsonify({'message': 'Policy taken down. Earlier acceptances stay on record.' if action == "retire"
-                        else 'Policy posted again.'}), 200
-    if action != "edit":
-        return jsonify({'error': 'Request refused.'}), 400
-    try:
-        title = _field(body, "title", 160, "the policy's title", required=True)
-        text = _field(body, "body", 20000, "the policy text", required=True, multiline=True)
-        audience = _policy_audience(body, policy.audience)
-    except _Invalid as problem:
-        return jsonify({'error': str(problem)}), 400
-    letter = body.get("letter", bool(policy._letter_covers)) is True
-    changed_text = text != policy._body
-    changed_audience = audience != policy.audience
-    changed_letter = letter != bool(policy._letter_covers)
-    if not changed_text and not changed_audience and not changed_letter and title == policy._title:
-        return jsonify({'message': 'No changes to save.'}), 200
-    policy._title = title
-    policy._audience = audience
-    policy._letter_covers = letter
-    if changed_text:
-        policy._body = text
-        policy._version += 1
-    policy._updated_at = utcnow()
-    db.session.commit()
-    AuditLog.record(current_user.uuid, "policy_updated", True, target_type="policy", target_id=policy.id,
-                    version=policy._version, audience=audience, letter_covers=letter)
-    if changed_text:
-        message = (f'Saved as version {policy._version}. '
-                   f'{"Everyone accepts" if audience == "everyone" else "Interns accept"} it again.')
-    elif changed_audience:
-        message = f'Saved. {_for_whom(audience)} now. Acceptances still count (the text didn\'t change).'
-    elif changed_letter:
-        message = ('Saved. Anyone with a signed onboarding letter on file counts as accepted.' if letter
-                   else 'Saved. People with a signed letter now accept it themselves.')
-    else:
-        message = 'Title updated. Acceptances still count (the text didn\'t change).'
-    if changed_text and body.get("email") is True:
-        sent, failed = _email_policy(policy, updated=True)
-        message += f' Emailed {sent} {"person" if sent == 1 else "people"}' + (f', {failed} didn\'t send.' if failed else '.')
-    return jsonify({'message': message, 'version': policy._version}), 200
+    """The Policies page is gone with the portal tab. The policies and policy_acks tables are kept as they are."""
+    return redirect('/employees')
 
 
 # ---------------------------------------------------------------------------

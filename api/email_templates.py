@@ -709,7 +709,7 @@ def hours_declined(name, week, hours, reason, profile_url):
 
 
 # ---------------------------------------------------------------------------
-# Company profile: time off, questions, announcements, evaluations, policies
+# Company profile: time off, questions, announcements, evaluations
 # ---------------------------------------------------------------------------
 
 PROFILE = "Company profile"
@@ -792,17 +792,6 @@ def evaluation_shared(name, kind_label, evaluator, url):
              "from your company profile.")
     body = _paragraph(f"Hi {_first_name(name)},") + _paragraph(intro) + _button("Read my evaluation", url)
     html = _banner_page(PROFILE, f"Your {kind_label.lower()} is ready", body, footer=TEAM_FOOTER)
-    text = "\n".join([f"Hi {_first_name(name)},", "", intro, "", url])
-    return subject, text, html
-
-
-def policy_posted(name, title, url, updated=False):
-    """To everyone on the Employees list when a policy is posted or its text changes."""
-    subject = f"{'Updated policy' if updated else 'New policy'} to read: {title}"
-    intro = (f"“{title}” was {'updated' if updated else 'posted'}. Read it on your company profile and accept it "
-             "there.")
-    body = _paragraph(f"Hi {_first_name(name)},") + _paragraph(intro) + _button("Read the policy", url)
-    html = _banner_page(PROFILE, f"{'Updated' if updated else 'New'} policy: {title}", body, footer=TEAM_FOOTER)
     text = "\n".join([f"Hi {_first_name(name)},", "", intro, "", url])
     return subject, text, html
 

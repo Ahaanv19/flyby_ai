@@ -59,7 +59,7 @@
       <ul class="steps"{% if all_done %} hidden{% endif %}>
         {% for step in extras.steps %}
         <li class="{{ 'done' if step.done }}"><span class="tick" aria-hidden="true">✓</span>
-          <span class="what"><span class="visually-hidden">{{ 'Done: ' if step.done else 'To do: ' }}</span>{{ step.label }}{% if not step.done %}{% if step.href %}<a href="{{ step.href }}">{{ 'Read and accept' if 'polic' in step.href else 'Add it' }}</a>{% elif step.photo %}<button class="linkish" type="button" data-photo-upload>Upload</button>{% endif %}{% if step.hint %}<span class="hint">{{ step.hint }}</span>{% endif %}{% endif %}</span></li>
+          <span class="what"><span class="visually-hidden">{{ 'Done: ' if step.done else 'To do: ' }}</span>{{ step.label }}{% if not step.done %}{% if step.href %}<a href="{{ step.href }}">Add it</a>{% elif step.photo %}<button class="linkish" type="button" data-photo-upload>Upload</button>{% endif %}{% if step.hint %}<span class="hint">{{ step.hint }}</span>{% endif %}{% endif %}</span></li>
         {% endfor %}
       </ul>
     </div>
@@ -207,7 +207,6 @@
           {% else %}
           <p class="empty">No documents yet. Your signed onboarding letter, certification letters and evaluations show up here.</p>
           {% endif %}
-          {% if extras %}<p class="foot-link"><a href="/me/policies">Company policies</a>{% if extras.policiesDue %} · <strong>{{ extras.policiesDue }} to read and accept</strong>{% endif %}</p>{% endif %}
         </div>
       </section>
     </div>

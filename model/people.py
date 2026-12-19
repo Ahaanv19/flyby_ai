@@ -23,7 +23,8 @@ Drafts stay with the admins; a shared one shows on the employee's profile.
 ``announcements`` / ``announcement_reads``: notices to everyone on the
 Employees list, and who's read each.
 
-``policies`` / ``policy_acks``: company policies and who accepted which
+``policies`` / ``policy_acks``: (the Policies tab was removed 2026-12-18, since
+the signed onboarding letter covers it; the tables and rows are kept.) Company policies and who accepted which
 version. Editing a policy's text makes a new version that everyone accepts again.
 A policy is for everyone on the list, or for interns only (every row that
 isn't an admin's), so cofounders aren't asked to accept internship terms. A

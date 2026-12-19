@@ -208,7 +208,6 @@
       <a href="/me/time-off" {% if active == 'timeoff' %}aria-current="page"{% endif %}>Time off</a>
       <a href="/me/hours" {% if active == 'hours' %}aria-current="page"{% endif %}>Hours</a>
       <a href="/me/goals" {% if active == 'goals' %}aria-current="page"{% endif %}>Goals</a>
-      <a href="/me/policies" {% if active == 'policies' %}aria-current="page"{% endif %}>Policies{% if nav and nav.policiesDue %} <span class="count" aria-label="{{ nav.policiesDue }} to accept">{{ nav.policiesDue }}</span>{% endif %}</a>
       <a href="/me/help" {% if active == 'help' %}aria-current="page"{% endif %}>Help</a>
       <a href="/me/card" {% if active == 'card' %}aria-current="page"{% endif %}>ID card</a>
       {% if not viewing_as %}<a class="end" href="/sso/password?back=%2Fsso%2Fconsole%3Fnext%3D%2Fme">Change password</a>{% endif %}

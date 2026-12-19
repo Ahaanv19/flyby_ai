@@ -3,5 +3,4 @@
   <a href="/employees" {% if section == 'list' %}aria-current="page"{% endif %}>Employees</a>
   <a href="/employees/requests" {% if section == 'requests' %}aria-current="page"{% endif %}>Requests{% if counts and (counts.timeOff + counts.questions) %}<span class="n">{{ counts.timeOff + counts.questions }}</span>{% endif %}</a>
   <a href="/employees/announcements" {% if section == 'announcements' %}aria-current="page"{% endif %}>Announcements</a>
-  <a href="/employees/policies" {% if section == 'policies' %}aria-current="page"{% endif %}>Policies</a>
 </nav>
