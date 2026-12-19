@@ -29,6 +29,24 @@ A policy is for everyone on the list, or for interns only (every row that
 isn't an admin's), so cofounders aren't asked to accept internship terms. A
 policy can also count as accepted for anyone whose signed onboarding letter is
 on file (it restates the letter), so they don't have to accept it again.
+
+``weekly_reflections`` / ``reflection_replies``: three short answers an
+employee can add with a week's timecard (what they worked on, what they
+learned, what's blocking them), and admins' replies to them.
+
+``first_week_plans``: a day-by-day plan for someone's first week, written by
+an admin and shown on their profile with a countdown until they start.
+
+``clock_punches``: someone who clocked in from the timecard and hasn't clocked
+out yet (one row each). Clocking out turns it into a shift on that week's
+timecard draft, as if they'd typed it.
+
+``mentor_notes``: a shared log of 1:1 meetings (date, notes, next steps) that
+the employee, their mentor and admins can all read and add to.
+
+``portal_reminders``: every reminder email the scheduler sent (Friday
+timecard, Monday digest, photo before the start date), claimed here first so
+none goes out twice.
 """
 
 import json
@@ -48,6 +66,12 @@ RATING_LABELS = {1: "Needs improvement", 2: "Developing", 3: "Meets expectations
 HELP_TOPICS = ("Hours and timecard", "Time off", "Documents and letters", "Portal and sign-in", "Other")
 NO_MENTOR = "none"          # employee_details._mentor_id when an admin chose "No mentor"
 POLICY_AUDIENCES = {"everyone": "Everyone", "interns": "Interns only"}   # interns = every row that isn't an admin's
+REFLECTION_FIELDS = (("workedOn", "_worked_on", "What I worked on"), ("learned", "_learned", "What I learned"),
+                     ("blockers", "_blockers", "What's blocking me"))
+REFLECTION_MAX = 1000
+FIRST_WEEK_DAYS = 7
+FIRST_WEEK_MAX = 600       # per day
+MENTOR_NOTE_MAX = 2000
 
 
 class EmployeeDetails(db.Model):
@@ -269,6 +293,117 @@ class PolicyAck(db.Model):
     _version = db.Column(db.Integer, nullable=False)
     _acked_at = db.Column(db.DateTime, default=utcnow, nullable=False)
     _ip = db.Column(db.String(64), nullable=True)
+
+
+class WeeklyReflection(db.Model):
+    """What an employee worked on, learned and is blocked by in one program week (all optional)."""
+    __tablename__ = 'weekly_reflections'
+    __table_args__ = (db.UniqueConstraint('_intern_id', '_week', name='uq_weekly_reflection'),)
+
+    id = db.Column(db.String(36), primary_key=True, default=new_uuid)
+    _intern_id = db.Column(db.String(36), nullable=False, index=True)
+    _week = db.Column(db.Integer, nullable=False)
+    _worked_on = db.Column(db.Text, nullable=True)
+    _learned = db.Column(db.Text, nullable=True)
+    _blockers = db.Column(db.Text, nullable=True)
+    _created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+    _updated_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+
+    @property
+    def is_empty(self):
+        return not any((getattr(self, column) or "").strip() for _key, column, _label in REFLECTION_FIELDS)
+
+    def read(self):
+        return {key: getattr(self, column) or "" for key, column, _label in REFLECTION_FIELDS}
+
+    @staticmethod
+    def of(intern_id, week):
+        return WeeklyReflection.query.filter_by(_intern_id=intern_id, _week=week).first()
+
+
+class ReflectionReply(db.Model):
+    """An admin's reply to a weekly reflection."""
+    __tablename__ = 'reflection_replies'
+
+    id = db.Column(db.String(36), primary_key=True, default=new_uuid)
+    _reflection_id = db.Column(db.String(36), nullable=False, index=True)
+    _author_id = db.Column(db.String(36), nullable=True)          # the admin's users.uuid
+    _author_name = db.Column(db.String(120), nullable=True)
+    _body = db.Column(db.Text, nullable=False)
+    _created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+    _email_error = db.Column(db.String(255), nullable=True)
+
+
+class FirstWeekPlan(db.Model):
+    """What someone does on each day of their first week, written by an admin."""
+    __tablename__ = 'first_week_plans'
+
+    _intern_id = db.Column(db.String(36), primary_key=True)
+    _days = db.Column(db.Text, nullable=False, default="{}")     # {"0": "Laptop setup, meet the team", ...}
+    _updated_by = db.Column(db.String(36), nullable=True)
+    _updated_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+
+    @property
+    def days(self):
+        """[text or "", ...] for day 1 to FIRST_WEEK_DAYS."""
+        try:
+            data = json.loads(self._days or "{}")
+        except ValueError:
+            data = {}
+        data = data if isinstance(data, dict) else {}
+        return [str(data.get(str(index)) or "") for index in range(FIRST_WEEK_DAYS)]
+
+    def set_days(self, texts):
+        self._days = json.dumps({str(index): text for index, text in enumerate(texts) if text}, sort_keys=True)
+
+    @property
+    def has_any(self):
+        return any(self.days)
+
+    @staticmethod
+    def of(intern_id):
+        return db.session.get(FirstWeekPlan, intern_id) if intern_id else None
+
+
+class ClockPunch(db.Model):
+    """Someone clocked in from their timecard and hasn't clocked out yet."""
+    __tablename__ = 'clock_punches'
+
+    _intern_id = db.Column(db.String(36), primary_key=True)
+    _day = db.Column(db.Date, nullable=False)                     # Flyby's local date when they clocked in
+    _clock_in = db.Column(db.String(5), nullable=False)           # "09:02", local time
+    _created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+
+
+class MentorNote(db.Model):
+    """One 1:1 meeting: when, what was talked about and what happens next."""
+    __tablename__ = 'mentor_notes'
+    EMPLOYEE, ADMIN = "employee", "admin"
+
+    id = db.Column(db.String(36), primary_key=True, default=new_uuid)
+    _intern_id = db.Column(db.String(36), nullable=False, index=True)
+    _met_on = db.Column(db.Date, nullable=False)
+    _notes = db.Column(db.Text, nullable=False)
+    _next_steps = db.Column(db.Text, nullable=True)
+    _author_kind = db.Column(db.String(12), nullable=False, default=ADMIN)
+    _author_id = db.Column(db.String(36), nullable=True)          # interns.id for the employee, users.uuid for an admin
+    _author_name = db.Column(db.String(120), nullable=True)
+    _created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+    _updated_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+
+
+class PortalReminder(db.Model):
+    """A reminder email the scheduler sent (or found nothing to send for), claimed here before sending."""
+    __tablename__ = 'portal_reminders'
+    __table_args__ = (db.UniqueConstraint('_kind', '_key', name='uq_portal_reminder'),)
+
+    id = db.Column(db.String(36), primary_key=True, default=new_uuid)
+    _kind = db.Column(db.String(30), nullable=False)
+    _key = db.Column(db.String(80), nullable=False)               # who and which week/day it was for
+    _intern_id = db.Column(db.String(36), nullable=True, index=True)
+    _created_at = db.Column(db.DateTime, default=utcnow, nullable=False)
+    _sent_at = db.Column(db.DateTime, nullable=True)
+    _result = db.Column(db.String(255), nullable=True)            # why nothing was sent, or the mail error
 
 
 def accepted_versions(intern_id):

@@ -3,7 +3,9 @@
   The timecard, laid out like a CalTime timecard in Flyby's colours: a toolbar
   with the time period and actions, a punch grid with one row per shift
   (type In and Out straight into the cells: "9a", "5:30p", "17:30"), shift,
-  daily and period totals, and Totals / Note / All weeks tabs underneath.
+  daily and period totals, and Totals / Note / Reflection / All weeks tabs
+  underneath. On this week's card there's also Clock in / Clock out, which
+  adds the shift to the draft when they clock out.
 #}
 {% block title %}Timecard · Week {{ card.week }}{% endblock %}
 {% set labels = {'draft': 'Draft', 'pending': 'Waiting for approval', 'approved': 'Approved', 'declined': 'Not approved', 'new': 'Not started'} %}
@@ -109,6 +111,28 @@
     .note textarea:disabled { background: var(--tint); }
     .note .count { margin-top: 4px; font-size: .74rem; color: var(--muted); text-align: right; }
     .sr { position: absolute; left: -9999px; }
+
+    /* Clock in / out (this week only) */
+    .tc-clock { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; padding: 10px 18px; border-bottom: 1px solid var(--line);
+                font-size: .88rem; color: var(--ink-2); }
+    .tc-clock .grow { flex: 1; }
+    .tc-clock.stale { background: var(--wait-bg); color: #5C3B06; }
+    .tc-clock .tip { display: none; width: 100%; font-size: .8rem; color: var(--muted); }
+
+    /* Reflection tab */
+    .reflect { display: grid; gap: 6px; max-width: 760px; }
+    .reflect .intro { margin: 0 0 6px; font-size: .86rem; color: var(--muted); }
+    .reflect label { font-size: .84rem; font-weight: 700; margin-top: 6px; }
+    .reflect textarea { width: 100%; min-height: 64px; font: inherit; font-size: .9rem; padding: .6rem .75rem; border: 1px solid var(--edge);
+                        border-radius: 4px; resize: vertical; line-height: 1.45; }
+    .reflect textarea:disabled { background: var(--tint); }
+    .reflect .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 8px; font-size: .8rem; color: var(--muted); }
+    .reflect .replies { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); display: grid; gap: 10px; }
+    .reflect .replies h3 { margin: 0; font-size: .86rem; }
+    .reflect .reply { padding: 10px 12px; border: 1px solid var(--line); border-radius: 4px; background: var(--tint); font-size: .88rem; }
+    .reflect .reply .by { font-size: .8rem; font-weight: 700; color: var(--muted); margin-bottom: 4px; }
+    .reflect .reply p { margin: 0 0 6px; }
+    .reflect .reply p:last-child { margin-bottom: 0; }
     @media (max-width: 640px) {
       /* Phones: the grid fits the screen; Shift and Period columns hide (the week total is in the summary). */
       table.punch { min-width: 0; }
@@ -123,8 +147,10 @@
       table.punch th.io, table.punch td.io { width: auto; }
       input.punch { width: 100%; min-width: 4.6rem; font-size: .82rem; padding: .34rem .15rem; }
       td.num { width: 46px; }
+      .tc-clock .btn { flex: 1 1 auto; padding-top: 10px; padding-bottom: 10px; }
+      .tc-clock .tip { display: block; }
     }
-    @media (max-width: 560px) { .tc-bar, .tc-sum, .tc-msg, .panel { padding-left: 12px; padding-right: 12px; } }
+    @media (max-width: 560px) { .tc-bar, .tc-sum, .tc-msg, .tc-clock, .panel { padding-left: 12px; padding-right: 12px; } }
 {% endblock %}
 
 {% block main %}
@@ -163,6 +189,25 @@
       <div class="fig"><small>Approved to date</small><strong>{{ total }}</strong></div>
     </div>
 
+    {% if clock %}
+    <div class="tc-clock{% if clock.state == 'stale' %} stale{% endif %}" id="clock">
+      {% if clock.state == 'in' %}
+      <span><span class="pill ok">Clocked in</span> since <strong>{{ clock.at }}</strong></span>
+      <span class="grow"></span>
+      <button class="btn" type="button" data-clock="out">Clock out</button>
+      {% elif clock.state == 'stale' %}
+      <span><strong>You clocked in {{ clock.day }} at {{ clock.at }} and didn't clock out.</strong> Type that shift on the timecard, then clear it.</span>
+      <span class="grow"></span>
+      <button class="btn quiet small" type="button" data-clock="clear">Clear</button>
+      <button class="btn" type="button" data-clock="in">Clock in now</button>
+      {% else %}
+      <span>Working now? Clock in, and the shift goes on your timecard when you clock out.</span>
+      <span class="grow"></span>
+      <button class="btn" type="button" data-clock="in">Clock in now</button>
+      {% endif %}
+      <span class="tip">Tip: add this page to your phone's home screen (your browser's Share or menu button) to clock in with one tap.</span>
+    </div>
+    {% endif %}
     {% if card.needsPhoto and card.status != 'pending' and not card.startsOn %}
     <div class="tc-msg need-photo"><span><strong>Add your profile photo to use your timecard.</strong> It's required before you can log hours, and it goes on your ID card.</span>
       <button class="btn small" type="button" data-photo-upload>Upload photo</button></div>
@@ -200,6 +245,7 @@
     <div class="tabs" role="tablist" aria-label="More about this week">
       <button role="tab" id="tab-totals" aria-controls="panel-totals" aria-selected="true">Totals</button>
       <button role="tab" id="tab-note" aria-controls="panel-note" aria-selected="false" tabindex="-1">Note for approver</button>
+      <button role="tab" id="tab-reflection" aria-controls="panel-reflection" aria-selected="false" tabindex="-1">Reflection{% if reflection and reflection.replies %} · {{ reflection.replies|length }} {{ 'reply' if reflection.replies|length == 1 else 'replies' }}{% endif %}</button>
       <button role="tab" id="tab-weeks" aria-controls="panel-weeks" aria-selected="false" tabindex="-1">All weeks</button>
     </div>
     <div class="panel" id="panel-totals" role="tabpanel" aria-labelledby="tab-totals">
@@ -217,6 +263,26 @@
       <label for="note">Note for your approver (optional)</label>
       <textarea id="note" maxlength="{{ max_note }}" placeholder="Anything they should know about this week">{{ card.note or '' }}</textarea>
       <div class="count"><span id="note-count">0</span> / {{ max_note }}</div>
+    </div>
+    <div class="panel reflect" id="panel-reflection" role="tabpanel" aria-labelledby="tab-reflection" hidden>
+      <p class="intro">Optional, a few lines each is plenty. Your supervisor and mentor see it with your timecard and can reply here.</p>
+      {% for key, column, label in reflection_fields %}
+      <label for="r-{{ key }}">{{ label }}</label>
+      <textarea id="r-{{ key }}" data-reflect="{{ key }}" maxlength="{{ reflection_max }}" rows="2">{{ reflection.text[key] if reflection else '' }}</textarea>
+      {% endfor %}
+      {% if not card.startsOn %}
+      <div class="actions"><button class="btn quiet small" type="button" id="save-reflection">Save reflection</button>
+        <span>Save or submit the timecard and this is saved too.</span></div>
+      {% endif %}
+      {% if reflection and reflection.replies %}
+      <div class="replies">
+        <h3>Replies</h3>
+        {% for r in reflection.replies %}
+        <div class="reply"><div class="by">{{ r.by or 'Flyby' }} · {{ r.on }}</div>
+          {% for para in r.paragraphs %}<p>{% for line in para %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</p>{% endfor %}</div>
+        {% endfor %}
+      </div>
+      {% endif %}
     </div>
     <div class="panel" id="panel-weeks" role="tabpanel" aria-labelledby="tab-weeks" hidden>
       {% set shown = weeks | selectattr('status') | list %}
@@ -256,6 +322,8 @@
   const note = document.getElementById('note');
   const noteCount = document.getElementById('note-count');
   let dirty = false;
+  const reflectInputs = [...document.querySelectorAll('[data-reflect]')];
+  let reflectDirty = false;
 
   // Punches as "HH:MM" (or what was typed, if it isn't a time yet), per day.
   const shifts = CARD.days.map(day => day.shifts.map(pair => [pair[0], pair[1]]));
@@ -475,8 +543,31 @@
     return { week: CARD.week, entries, note: note.value.trim(), action };
   }
 
+  // The weekly reflection: saved on its own, and before the timecard is saved or submitted.
+  reflectInputs.forEach(input => {
+    input.disabled = Boolean(CARD.startsOn);
+    input.addEventListener('input', () => { reflectDirty = true; });
+  });
+  async function saveReflection(quiet) {
+    if (!reflectDirty) return true;
+    const body = { week: CARD.week };
+    reflectInputs.forEach(input => { body[input.dataset.reflect] = input.value.trim(); });
+    const data = await send('/me/reflection', body);
+    if (!data) return false;
+    reflectDirty = false;
+    if (!quiet) notify(data.message || 'Saved');
+    return true;
+  }
+  const saveReflectionButton = document.getElementById('save-reflection');
+  if (saveReflectionButton) saveReflectionButton.addEventListener('click', async () => {
+    saveReflectionButton.disabled = true;
+    await saveReflection(false);
+    saveReflectionButton.disabled = false;
+  });
+
   function flashAndReload(message) {
     dirty = false;
+    reflectDirty = false;
     try { sessionStorage.setItem('flyby-timecard-flash', message); } catch (err) { /* private mode */ }
     window.location.href = `/me/timecard?week=${CARD.week}`;
   }
@@ -492,6 +583,7 @@
       if (!confirm(`Submit week ${CARD.week} for approval with ${total} hours?`)) return;
     }
     button.disabled = true;
+    if (!(await saveReflection(true))) { button.disabled = false; return; }
     const data = await send('/me/timecard', body);
     button.disabled = false;
     if (data) flashAndReload(data.message || 'Saved');
@@ -509,6 +601,18 @@
     withdraw.disabled = false;
     if (data) flashAndReload(data.message || 'Withdrawn');
   });
+
+  // Clock in / Clock out / Clear (this week only)
+  document.querySelectorAll('[data-clock]').forEach(button => button.addEventListener('click', async () => {
+    const action = button.dataset.clock;
+    if (action === 'out' && dirty) { notify('Save your changes to the timecard first, then clock out.', true); return; }
+    if (action === 'clear' && !confirm('Clear this clock-in? Nothing is added to your timecard.')) return;
+    button.disabled = true;
+    if (!(await saveReflection(true))) { button.disabled = false; return; }
+    const data = await send('/me/timecard/clock', { action });
+    button.disabled = false;
+    if (data) flashAndReload(data.message || 'Done');
+  }));
 
   note.disabled = locked;
   const countNote = () => { noteCount.textContent = note.value.length; };
@@ -533,12 +637,17 @@
     });
   });
   if (CARD.note) choose(document.getElementById('tab-note'));
+  if (window.location.hash === '#reflection') {
+    const tab = document.getElementById('tab-reflection');
+    choose(tab);
+    tab.scrollIntoView({ block: 'center' });
+  }
 
   document.getElementById('week-pick').addEventListener('change', event => {
     window.location.href = `/me/timecard?week=${event.target.value}`;
   });
   window.addEventListener('beforeunload', event => {
-    if (dirty) { event.preventDefault(); event.returnValue = ''; }
+    if (dirty || reflectDirty) { event.preventDefault(); event.returnValue = ''; }
   });
 
   render();

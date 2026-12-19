@@ -30,8 +30,14 @@
     .news .by { display: block; font-size: 13px; color: var(--muted); }
     .news .x { margin: 4px 0 0; font-size: 14px; color: var(--ink-2); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     .card .foot-link { margin: 8px 0 2px; font-size: 13px; }
+    .week-plan { list-style: none; margin: 0; padding: 2px 0; }
+    .week-plan li { display: grid; grid-template-columns: 9rem minmax(0, 1fr); gap: 12px; padding: 9px 0; border-top: 1px solid var(--line); font-size: 14px; }
+    .week-plan li:first-child { border-top: 0; }
+    .week-plan .when { font-weight: 600; }
+    .week-plan li.today { margin: 0 -16px; padding-left: 16px; padding-right: 16px; background: #F3F7FE; }
     @media (max-width: 960px) { .cols { grid-template-columns: minmax(0, 1fr); } }
-    @media (max-width: 700px) { .steps { grid-template-columns: minmax(0, 1fr); } .steps li:nth-child(2) { border-top: 1px solid var(--line); } }
+    @media (max-width: 700px) { .steps { grid-template-columns: minmax(0, 1fr); } .steps li:nth-child(2) { border-top: 1px solid var(--line); }
+                                .week-plan li { grid-template-columns: minmax(0, 1fr); gap: 2px; } }
 {% endblock %}
 {% block main %}
   <h1>Profile</h1>
@@ -56,6 +62,20 @@
           <span class="what"><span class="visually-hidden">{{ 'Done: ' if step.done else 'To do: ' }}</span>{{ step.label }}{% if not step.done %}{% if step.href %}<a href="{{ step.href }}">{{ 'Read and accept' if 'polic' in step.href else 'Add it' }}</a>{% elif step.photo %}<button class="linkish" type="button" data-photo-upload>Upload</button>{% endif %}{% if step.hint %}<span class="hint">{{ step.hint }}</span>{% endif %}{% endif %}</span></li>
         {% endfor %}
       </ul>
+    </div>
+  </section>
+  {% endif %}
+
+  {% if first_week %}
+  <section class="card" aria-labelledby="first-h" style="margin-bottom:16px">
+    <h2 id="first-h">Your first week{% if first_week.countdown %} <span class="progress">{{ first_week.countdown }}</span>{% endif %}</h2>
+    <div class="in">
+      <ol class="week-plan">
+        {% for d in first_week.days %}
+        <li class="{{ 'today' if d.today }}"><span class="when">{{ d.label }}{% if d.today %} <span class="pill ok">Today</span>{% endif %}</span>
+          <span>{% for line in d.lines %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</span></li>
+        {% endfor %}
+      </ol>
     </div>
   </section>
   {% endif %}

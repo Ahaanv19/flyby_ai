@@ -2,9 +2,11 @@
 {% set project = "Employees" %}
 {#
   One person's record (Flyby admins only): their contact and emergency details
-  (they keep these up to date on their profile), mentor, learning goals,
-  evaluations, time off, questions and which policies they accepted.
+  (they keep these up to date on their profile), documents on their profile,
+  mentor, first-week plan, which policies they accepted, learning goals, 1:1
+  notes, weekly reflections, evaluations, time off and questions.
 #}
+{% set first = e.name.split()[0] %}
 {% block style %}
 {% include "employees/_style.html" %}
 <style>
@@ -16,6 +18,13 @@
   details.edit summary { cursor: pointer; color: var(--fly-cta); font-size: .8rem; font-weight: 700; }
   details.edit[open] { margin-top: .5rem; }
   details.edit .fly-form { margin-top: .5rem; }
+  .fly-box > details.edit { margin-top: .8rem; padding-top: .7rem; border-top: 1px solid var(--fly-border); }
+  .fly-items .q { margin-top: .55rem; font-size: .72rem; font-weight: 800; color: var(--fly-muted); }
+  .fly-items .q + .msg { margin-top: .15rem; }
+  .fly-items a.t { color: var(--fly-text); }
+  .fly-items a.t:hover { color: var(--fly-cta); }
+  .fly-items .reply .fly-dim { display: block; margin-bottom: .25rem; font-size: .76rem; }
+  input[type=file].fly-field { padding: .4rem .5rem; }
 </style>
 {% endblock %}
 
@@ -38,6 +47,7 @@
 {% include "employees/_subnav.html" %}
 
   <div class="fly-grid2">
+    <div>
     <section class="fly-panel fly-box" aria-labelledby="contact-h">
       <h2 id="contact-h">Contact and emergency {% if contact and contact.updatedAt %}<span class="fly-dim">updated <time data-local datetime="{{ contact.updatedAt }}">{{ contact.updatedAt[:10] }}</time></span>{% endif %}</h2>
       <dl class="fly-facts">
@@ -47,8 +57,32 @@
         <div><dt>Mailing address</dt><dd style="white-space:pre-line">{{ (contact.address if contact) or 'Not added' }}</dd></div>
         <div><dt>Emergency contact</dt><dd>{% if contact and contact.emergencyName %}{{ contact.emergencyName }}{% if contact.emergencyRelationship %} ({{ contact.emergencyRelationship }}){% endif %}<br><span class="fly-dim">{{ contact.emergencyPhone }}{% if contact.emergencyEmail %} · {{ contact.emergencyEmail }}{% endif %}</span>{% else %}<span class="fly-wait">Not added</span>{% endif %}</dd></div>
       </dl>
-      <p class="fly-dim" style="margin:.6rem 0 0">{{ e.name.split()[0] }} keeps these up to date on their company profile.</p>
+      <p class="fly-dim" style="margin:.6rem 0 0">{{ first }} keeps these up to date on their company profile.</p>
     </section>
+
+    <section class="fly-panel fly-box" aria-labelledby="docs-h">
+      <h2 id="docs-h">Documents <span class="fly-dim">on their profile</span></h2>
+      {% if documents %}
+      <ul class="fly-items">
+        {% for d in documents %}
+        <li><div class="top"><a class="t" href="{{ d.url }}" target="_blank" rel="noopener">{{ d.title }}</a><span class="fly-dim">{{ d.detail or d.filename }} · added {{ d.addedOn }}</span>
+          <span style="flex:1"></span><button class="fly-act small danger" type="button" data-remove-doc="{{ d.id }}" data-title="{{ d.title }}">Remove</button></div></li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="fly-empty">None added here. Their signed letter and certification letters show on their profile on their own.</p>{% endif %}
+      <details class="edit"><summary>Add document</summary>
+        <form class="fly-form" id="doc-form">
+          <label>PDF, up to 10 MB<input class="fly-field" type="file" name="file" accept="application/pdf,.pdf" required></label>
+          <div class="row">
+            <label>Title<input class="fly-field" name="title" maxlength="120" placeholder="For example: Offer email" required></label>
+            <label>Description (optional)<input class="fly-field" name="detail" maxlength="160" placeholder="For example: PDF copy"></label>
+          </div>
+          <label class="check"><input type="checkbox" name="email" value="yes" checked> Email {{ first }} that it's in their Documents</label>
+          <div class="actions"><button class="fly-act primary" type="submit">Add document</button></div>
+        </form>
+      </details>
+    </section>
+    </div>
 
     <div>
       <section class="fly-panel fly-box" aria-labelledby="mentor-h">
@@ -64,6 +98,21 @@
             <span class="fly-dim">Now: {{ mentor.name if mentor else 'no mentor' }}</span></div>
         </form>
       </section>
+
+      {% if first_week %}
+      <section class="fly-panel fly-box" aria-labelledby="fw-h">
+        <h2 id="fw-h">First week <span class="fly-dim">{% if first_week.filled %}{{ first_week.filled }} of 7 days planned{% else %}not planned yet{% endif %}</span></h2>
+        <p class="fly-dim" style="margin:0">Shows on {{ first }}'s profile with a countdown to their start date, until their first week ends.{% if not first_week.dated %} Set their start date on the Employees page to show real dates.{% endif %}</p>
+        <details class="edit"><summary>{{ 'Edit the plan' if first_week.filled else 'Plan their first week' }}</summary>
+          <form class="fly-form" id="fw-form">
+            {% for d in first_week.days %}
+            <label>{{ d.label }}<textarea class="fly-field" name="day" maxlength="{{ first_week.max }}" rows="2" style="min-height:3.2rem"{% if loop.first %} placeholder="For example: Accounts set up, meet the team, walk through Flyby"{% endif %}>{{ d.text }}</textarea></label>
+            {% endfor %}
+            <div class="actions"><button class="fly-act primary" type="submit">Save plan</button><span class="fly-dim">Leave a day blank to skip it.</span></div>
+          </form>
+        </details>
+      </section>
+      {% endif %}
 
       <section class="fly-panel fly-box" aria-labelledby="pol-h">
         <h2 id="pol-h">Policies <a class="fly-act small" href="/employees/policies">Manage</a></h2>
@@ -110,7 +159,66 @@
     </form>
   </section>
 
-  <section class="fly-panel fly-box" aria-labelledby="ev-h">
+  {% if not e.isAdmin or notes or reflections %}
+  <div class="fly-grid2" style="margin-top:1rem">
+    <section class="fly-panel fly-box" aria-labelledby="oo-h">
+      <h2 id="oo-h">1:1 notes <span class="fly-dim">shared with {{ first }}</span></h2>
+      {% if notes %}
+      <ul class="fly-items">
+        {% for n in notes %}
+        <li>
+          <div class="top"><span class="t">{{ n.metOn }}</span><span class="fly-dim">by {{ n.by or '—' }}</span>
+            {% if n.canDelete %}<span style="flex:1"></span><button class="fly-act small danger" type="button" data-delete-note="{{ n.id }}">Delete</button>{% endif %}</div>
+          <div class="msg">{% for para in n.notes %}<p>{% for line in para %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</p>{% endfor %}</div>
+          {% if n.nextSteps %}<div class="q">Next steps</div><div class="msg">{% for para in n.nextSteps %}<p>{% for line in para %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</p>{% endfor %}</div>{% endif %}
+          {% if n.mine %}
+          <details class="edit"><summary>Edit</summary>
+            <form class="fly-form note-edit" data-id="{{ n.id }}">
+              <label>Date<input class="fly-field" type="date" name="metOn" value="{{ n.metOnIso }}" max="{{ today }}" required></label>
+              <label>What you talked about<textarea class="fly-field" name="notes" maxlength="{{ note_max }}" rows="3" required>{{ n.raw.notes }}</textarea></label>
+              <label>Next steps (optional)<textarea class="fly-field" name="nextSteps" maxlength="{{ note_max }}" rows="2" style="min-height:3.5rem">{{ n.raw.nextSteps }}</textarea></label>
+              <div class="actions"><button class="fly-act primary small" type="submit">Save</button></div>
+            </form>
+          </details>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="fly-empty">No 1:1 notes yet. {{ first }} sees these on their Goals page and can add to them.</p>{% endif %}
+      <details class="edit"><summary>Add 1:1 notes</summary>
+        <form class="fly-form" id="note-form">
+          <label>Date you met<input class="fly-field" type="date" name="metOn" value="{{ today }}" max="{{ today }}" required></label>
+          <label>What you talked about<textarea class="fly-field" name="notes" maxlength="{{ note_max }}" rows="3" required></textarea></label>
+          <label>Next steps (optional)<textarea class="fly-field" name="nextSteps" maxlength="{{ note_max }}" rows="2" style="min-height:3.5rem"></textarea></label>
+          <div class="actions"><button class="fly-act primary" type="submit">Add notes</button></div>
+        </form>
+      </details>
+    </section>
+
+    <section class="fly-panel fly-box" id="reflections" aria-labelledby="ref-h">
+      <h2 id="ref-h">Weekly reflections</h2>
+      {% if reflections %}
+      <ul class="fly-items">
+        {% for r in reflections %}
+        <li>
+          <div class="top"><span class="t">{{ r.weekLabel }}</span><span class="fly-dim">updated {{ r.updatedOn }}</span>{% if not r.replies %}<span class="fly-tag">No reply yet</span>{% endif %}</div>
+          {% for a in r.answers %}<div class="q">{{ a.label }}</div><div class="msg">{% for para in a.paragraphs %}<p>{% for line in para %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</p>{% endfor %}</div>{% endfor %}
+          {% for rep in r.replies %}<div class="reply"><span class="fly-dim">{{ rep.by or 'Flyby' }} · {{ rep.on }}{% if rep.emailError %} · <span class="fly-bad">email not sent</span>{% endif %}</span>{% for para in rep.paragraphs %}<p>{% for line in para %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</p>{% endfor %}</div>{% endfor %}
+          <details class="edit"><summary>Reply</summary>
+            <form class="fly-form ref-reply" data-id="{{ r.id }}">
+              <label>Your reply, emailed to {{ first }}<textarea class="fly-field" name="body" maxlength="2000" rows="3" required></textarea></label>
+              <div class="actions"><button class="fly-act primary small" type="submit">Send reply</button></div>
+            </form>
+          </details>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}<p class="fly-empty">None yet. {{ first }} can write one with each week's timecard: what they worked on, learned, and what's blocking them.</p>{% endif %}
+    </section>
+  </div>
+  {% endif %}
+
+  <section class="fly-panel fly-box" aria-labelledby="ev-h"{% if not e.isAdmin or notes or reflections %} style="margin-top:1rem"{% endif %}>
     <h2 id="ev-h">Evaluations <a class="fly-act small primary" href="{{ url_for('employees_new_evaluation', intern_id=e.id) }}">New evaluation</a></h2>
     {% if evaluations %}
     <ul class="fly-items">
@@ -206,6 +314,59 @@
     if (!confirm(`Delete this ${button.dataset.label.toLowerCase()}?${shared}`)) return;
     const data = await postJSON(`/employees/${personId}/evaluations/${button.dataset.deleteEv}/delete`, {});
     if (data) { notify(data.message); reloadSoon(800); }
+  }));
+  const docForm = document.getElementById('doc-form');
+  docForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const button = docForm.querySelector('button[type=submit]');
+    const file = docForm.elements['file'].files[0];
+    if (file && file.size > 10 * 1024 * 1024) { notify('That file is over 10 MB.', true); return; }
+    button.disabled = true;
+    try {
+      const response = await fetch(`/employees/${personId}/documents`, { method: 'POST', body: new FormData(docForm) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) { notify(data.error || 'That didn’t work.', true); button.disabled = false; return; }
+      notify(data.message, data.emailed === false);
+      reloadSoon(1800);
+    } catch (err) {
+      notify('Could not reach the backend.', true);
+      button.disabled = false;
+    }
+  });
+  document.querySelectorAll('[data-remove-doc]').forEach((button) => button.addEventListener('click', async () => {
+    if (!confirm(`Remove “${button.dataset.title}” from {{ first }}'s Documents? The file is deleted.`)) return;
+    const data = await postJSON(`/employees/${personId}/documents/${button.dataset.removeDoc}/delete`, {});
+    if (data) { notify(data.message); reloadSoon(800); }
+  }));
+  const firstWeekForm = document.getElementById('fw-form');
+  if (firstWeekForm) firstWeekForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const days = [...firstWeekForm.querySelectorAll('textarea[name=day]')].map((box) => box.value);
+    const data = await postJSON(`/employees/${personId}/first-week`, { days });
+    if (data) { notify(data.message); reloadSoon(1200); }
+  });
+  const noteForm = document.getElementById('note-form');
+  if (noteForm) noteForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const data = await postJSON(`/employees/${personId}/one-on-ones`, Object.fromEntries(new FormData(noteForm).entries()));
+    if (data) { notify(data.message); reloadSoon(1000); }
+  });
+  document.querySelectorAll('.note-edit').forEach((form) => form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const data = await postJSON(`/employees/${personId}/one-on-ones/${form.dataset.id}`, { ...Object.fromEntries(new FormData(form).entries()), action: 'edit' });
+    if (data) { notify(data.message); reloadSoon(800); }
+  }));
+  document.querySelectorAll('[data-delete-note]').forEach((button) => button.addEventListener('click', async () => {
+    if (!confirm('Delete these 1:1 notes? {{ first }} won\'t see them anymore either.')) return;
+    const data = await postJSON(`/employees/${personId}/one-on-ones/${button.dataset.deleteNote}`, { action: 'delete' });
+    if (data) { notify(data.message); reloadSoon(800); }
+  }));
+  document.querySelectorAll('.ref-reply').forEach((form) => form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const button = form.querySelector('button[type=submit]');
+    button.disabled = true;
+    const data = await postJSON(`/employees/${personId}/reflections/${form.dataset.id}/reply`, { body: form.elements['body'].value });
+    if (data) { notify(data.message, data.emailed === false); reloadSoon(1600); } else button.disabled = false;
   }));
   document.querySelectorAll('time[data-local]').forEach((el) => {
     const when = new Date(el.getAttribute('datetime'));

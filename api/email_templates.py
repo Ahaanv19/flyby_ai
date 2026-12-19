@@ -669,9 +669,11 @@ def google_account_ready(name, google_email, portal_id, sign_in_url):
     return subject, text, html
 
 
-def hours_submitted(employee_name, week, hours, note, review_url, correction=False, days=(), week_label=None):
+def hours_submitted(employee_name, week, hours, note, review_url, correction=False, days=(), week_label=None,
+                    reflection=()):
     """To the approver when an employee submits a timecard on their company profile.
-    ``days`` is [(day label, shifts text, day total), ...] for the days worked."""
+    ``days`` is [(day label, shifts text, day total), ...] for the days worked; ``reflection`` is
+    [(question, answer), ...] from their weekly reflection, if they wrote one."""
     kind = "a corrected timecard for" if correction else "their timecard for"
     label = week_label or f"Week {week}"
     subject = f"Approve timecard: {employee_name}, Week {week} ({_plural_hours(hours)})"
@@ -680,11 +682,13 @@ def hours_submitted(employee_name, week, hours, note, review_url, correction=Fal
     after = "Approving certifies the week's total and emails them the certification, as before."
     body = (_paragraph(intro) + _summary_card("Waiting for approval", facts)
             + (_summary_card("Day by day", [(day, f"{shifts} · {total}") for day, shifts, total in days]) if days else "")
+            + (_summary_card("Their reflection", list(reflection)) if reflection else "")
             + _button("Review on the Employees page", review_url) + _paragraph(after, muted=True))
     html = _banner_page(PROGRAM, "Timecard waiting for approval", body,
                         footer=f"Sent to {BRAND} admins who approve timecards.")
     text = "\n".join([intro, "", *(f"{name}: {value}" for name, value in facts if value), "",
                       *(f"{day}: {shifts} ({total})" for day, shifts, total in days), "",
+                      *([f"{question}: {answer}" for question, answer in reflection] + [""] if reflection else []),
                       f"Review: {review_url}", "", after])
     return subject, text, html
 
@@ -800,6 +804,76 @@ def policy_posted(name, title, url, updated=False):
     body = _paragraph(f"Hi {_first_name(name)},") + _paragraph(intro) + _button("Read the policy", url)
     html = _banner_page(PROFILE, f"{'Updated' if updated else 'New'} policy: {title}", body, footer=TEAM_FOOTER)
     text = "\n".join([f"Hi {_first_name(name)},", "", intro, "", url])
+    return subject, text, html
+
+
+def document_added(name, title, url):
+    """To an employee when an admin adds a PDF to the Documents on their company profile."""
+    subject = f"New in your Documents: {title}"
+    intro = f"“{title}” was added to the Documents on your company profile. Open it there any time."
+    body = _paragraph(f"Hi {_first_name(name)},") + _paragraph(intro) + _button("Open my Documents", url)
+    html = _banner_page(PROFILE, "Something new in your Documents", body, footer=TEAM_FOOTER)
+    text = "\n".join([f"Hi {_first_name(name)},", "", intro, "", url])
+    return subject, text, html
+
+
+def timecard_reminder(name, week_label, has_draft, url):
+    """Friday afternoon, to an employee whose timecard for this week isn't submitted yet."""
+    subject = f"Reminder: submit your {week_label.split(' (')[0]} timecard"
+    intro = (f"Your timecard for {week_label} is saved as a draft but isn't submitted yet." if has_draft
+             else f"Your timecard for {week_label} has no hours on it yet.")
+    after = ("If you're done for the week, add your shifts and submit it so it can be approved. "
+             "If you didn't work this week, you can ignore this.")
+    body = (_paragraph(f"Hi {_first_name(name)},") + _paragraph(intro) + _paragraph(after)
+            + _button("Open my timecard", url))
+    html = _banner_page(PROGRAM, "Your timecard isn't submitted yet", body, footer=TEAM_FOOTER)
+    text = "\n".join([f"Hi {_first_name(name)},", "", intro, "", after, "", url])
+    return subject, text, html
+
+
+def photo_reminder(name, starts_on, days_left, url):
+    """A few days before someone starts, if their profile photo is still missing."""
+    when = "tomorrow" if days_left == 1 else ("today" if days_left == 0 else f"in {days_left} days")
+    subject = "Add your profile photo before you start"
+    intro = (f"You start at {BRAND} {when} ({starts_on}). Your company profile still needs a photo: your timecard "
+             "stays locked until it's there, and it goes on your staff ID card.")
+    body = (_paragraph(f"Hi {_first_name(name)},") + _paragraph(intro)
+            + _paragraph("It takes a minute: sign in, then choose Upload a photo next to your name.")
+            + _button("Add my photo", url))
+    html = _banner_page(PROFILE, "Add your profile photo", body, footer=TEAM_FOOTER)
+    text = "\n".join([f"Hi {_first_name(name)},", "", intro, "",
+                      "Sign in, then choose Upload a photo next to your name.", "", url])
+    return subject, text, html
+
+
+def admin_digest(sections, url):
+    """Monday morning, to the approver: everything waiting. ``sections`` is [(title, [line, ...]), ...]."""
+    count = sum(len(lines) for _title, lines in sections)
+    subject = f"Waiting for you on FlybyPath: {count} item{'' if count == 1 else 's'}"
+    intro = "Here's what's waiting on the Employees page this week."
+    body = _paragraph(intro)
+    for title, lines in sections:
+        if lines:
+            body += _summary_card(f"{title} ({len(lines)})", [(line[0], line[1]) for line in lines])
+    body += _button("Open the Employees page", url)
+    html = _banner_page(PROGRAM, "Monday check-in", body, footer=f"Sent to {BRAND} admins every Monday when "
+                                                                 "something is waiting.")
+    text_lines = [intro, ""]
+    for title, lines in sections:
+        if lines:
+            text_lines += [f"{title} ({len(lines)})", *(f"  {who}: {what}" for who, what in lines), ""]
+    text = "\n".join(text_lines + [url])
+    return subject, text, html
+
+
+def reflection_replied(name, week_label, replier, reply, url):
+    """To an employee when an admin replies to their weekly reflection."""
+    subject = f"{replier or 'Your admin'} replied to your {week_label.split(' (')[0]} reflection"
+    intro = f"{replier or 'Your admin'} replied to what you wrote for {week_label}:"
+    body = (_paragraph(f"Hi {_first_name(name)},") + _paragraph(intro) + _message_paragraphs(reply)
+            + _button("See it on my timecard", url))
+    html = _banner_page(PROGRAM, "A reply to your reflection", body, footer=TEAM_FOOTER)
+    text = "\n".join([f"Hi {_first_name(name)},", "", intro, "", reply, "", url])
     return subject, text, html
 
 

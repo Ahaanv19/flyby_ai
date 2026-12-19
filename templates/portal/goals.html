@@ -12,11 +12,27 @@
     .people { display: flex; flex-wrap: wrap; gap: 6px 28px; margin: 0 0 16px; font-size: 14px; }
     .people dt { font-size: 13px; color: var(--muted); }
     .people dd { margin: 0; font-weight: 600; }
+    .notes { list-style: none; margin: 0; padding: 0; }
+    .notes > li { padding: 12px 0; border-top: 1px solid var(--line); }
+    .notes > li:first-child { border-top: 0; }
+    .notes .top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; }
+    .notes .t { font-weight: 600; font-size: 14px; }
+    .notes p { margin: 6px 0 0; font-size: 14px; color: var(--ink-2); line-height: 1.5; }
+    .notes .next { margin-top: 8px; }
+    .notes .next .lbl { display: block; font-size: 12px; font-weight: 700; color: var(--muted); }
+    .notes .next p { margin-top: 2px; }
+    details.edit { margin-top: 6px; }
+    details.edit > summary, details.add > summary { cursor: pointer; list-style: none; }
+    details.edit > summary::-webkit-details-marker, details.add > summary::-webkit-details-marker { display: none; }
+    details.edit > summary { display: inline; font-size: 13px; color: var(--link); text-decoration: underline; text-underline-offset: 2px; }
+    details.add { margin: 10px 0 4px; padding-top: 12px; border-top: 1px solid var(--line); }
+    details.add[open] > summary { display: none; }
+    .card p.plain { margin: 10px 0 6px; font-size: 14px; color: var(--muted); }
 {% endblock %}
 {% block main %}
   <h1>Goals and evaluations</h1>
-  <p class="lede">What you're working toward and how it's going. Goals are set with you, and evaluations show here
-     once they're shared with you, ready to print or save as a PDF.</p>
+  <p class="lede">What you're working toward and how it's going. Goals are set with you, your 1:1 notes are kept
+     here, and evaluations show once they're shared with you, ready to print or save as a PDF.</p>
   {% if supervisor or mentor %}
   <dl class="people">
     {% if supervisor %}<div><dt>Supervisor</dt><dd>{{ supervisor }}</dd></div>{% endif %}
@@ -40,6 +56,47 @@
     </div>
   </section>
 
+  {% if notes is not none %}
+  <section class="card" aria-labelledby="notes-h">
+    <h2 id="notes-h">1:1 notes</h2>
+    <div class="in">
+      <p class="plain">A shared log of your 1:1 meetings{% if mentor %} with {{ mentor.name }}{% endif %}. You, your mentor and Flyby admins can read it and add to it.</p>
+      {% if notes %}
+      <ul class="notes">
+        {% for n in notes %}
+        <li>
+          <div class="top"><span class="t">{{ n.metOn }}</span><span class="muted small">{{ 'You' if n.mine else (n.by or 'Flyby') }}</span></div>
+          {% for para in n.notes %}<p>{% for line in para %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</p>{% endfor %}
+          {% if n.nextSteps %}<div class="next"><span class="lbl">Next steps</span>{% for para in n.nextSteps %}<p>{% for line in para %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}</p>{% endfor %}</div>{% endif %}
+          {% if n.mine %}
+          <details class="edit"><summary>Edit</summary>
+            <form class="form note-edit" data-id="{{ n.id }}">
+              <div class="row"><label>Date<input type="date" name="metOn" value="{{ n.metOnIso }}" max="{{ today }}" required></label><span></span></div>
+              <label>What you talked about<textarea name="notes" maxlength="{{ note_max }}" required>{{ n.raw.notes }}</textarea></label>
+              <label>Next steps <span class="opt">(optional)</span><textarea name="nextSteps" maxlength="{{ note_max }}" style="min-height:64px">{{ n.raw.nextSteps }}</textarea></label>
+              <div class="actions"><button class="btn small" type="submit">Save</button>
+                <button class="btn quiet small" type="button" data-delete-note="{{ n.id }}">Delete</button></div>
+            </form>
+          </details>
+          {% endif %}
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="empty">No 1:1 notes yet.</p>
+      {% endif %}
+      <details class="add"><summary class="btn quiet small">Add notes from a 1:1</summary>
+        <form class="form" id="note-form">
+          <div class="row"><label>Date you met<input type="date" name="metOn" value="{{ today }}" max="{{ today }}" required></label><span></span></div>
+          <label>What you talked about<textarea name="notes" maxlength="{{ note_max }}" required></textarea></label>
+          <label>Next steps <span class="opt">(optional)</span><textarea name="nextSteps" maxlength="{{ note_max }}" style="min-height:64px"></textarea></label>
+          <div class="actions"><button class="btn" type="submit">Add notes</button></div>
+        </form>
+      </details>
+    </div>
+  </section>
+  {% endif %}
+
   <section class="card" aria-labelledby="evals-h">
     <h2 id="evals-h">Evaluations</h2>
     <div class="in scroll">
@@ -58,4 +115,27 @@
       {% endif %}
     </div>
   </section>
+{% endblock %}
+{% block scripts %}
+<script>
+  const noteForm = document.getElementById('note-form');
+  if (noteForm) noteForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const button = noteForm.querySelector('button[type=submit]');
+    button.disabled = true;
+    const data = await send('/me/one-on-ones', Object.fromEntries(new FormData(noteForm).entries()));
+    button.disabled = false;
+    if (data) { notify(data.message); setTimeout(() => window.location.reload(), 800); }
+  });
+  document.querySelectorAll('.note-edit').forEach(form => form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const data = await send(`/me/one-on-ones/${form.dataset.id}`, { ...Object.fromEntries(new FormData(form).entries()), action: 'edit' });
+    if (data) { notify(data.message); setTimeout(() => window.location.reload(), 800); }
+  }));
+  document.querySelectorAll('[data-delete-note]').forEach(button => button.addEventListener('click', async () => {
+    if (!confirm('Delete these 1:1 notes? Your mentor won\'t see them anymore.')) return;
+    const data = await send(`/me/one-on-ones/${button.dataset.deleteNote}`, { action: 'delete' });
+    if (data) { notify(data.message); setTimeout(() => window.location.reload(), 800); }
+  }));
+</script>
 {% endblock %}

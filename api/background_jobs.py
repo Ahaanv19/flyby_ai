@@ -10,6 +10,9 @@ Flyby AI — work that runs on its own schedule.
                      by invoice last month's Stripe invoice, once (only with
                      COMPANY_BILLING_ENABLED and BILLING_AUTO_INVOICE on; see
                      api/company_billing.py).
+    portal reminders every 15 minutes (added by main.py with add_job): the
+                     Friday timecard reminder, the Monday digest for the
+                     approver and the photo reminder before a start date.
 
 One thread per server process, started by the first request it serves (so the
 dev server's file-watcher process never runs it). Every email is claimed in the
@@ -37,6 +40,14 @@ SUMMARY_DAYS_AHEAD = 14
 
 _thread = None
 _lock = threading.Lock()
+_extra_jobs = []    # (name, every seconds, function) added by add_job()
+
+
+def add_job(name, every, job):
+    """Also run ``job`` every ``every`` seconds in the scheduler thread. main.py adds the company-profile
+    reminders this way (they need its helpers), before the first request starts the thread."""
+    if all(existing[0] != name for existing in _extra_jobs):
+        _extra_jobs.append((name, every, job))
 
 
 def init_app(app):
@@ -62,10 +73,10 @@ def _ensure_started(app):
 def _loop(app):
     from __init__ import db
     from api.company_billing import run_monthly_invoicing
-    last = {"weekly": 0.0, "changes": 0.0, "billing": 0.0}
     jobs = (("weekly", WEEKLY_EVERY, send_weekly_summaries),
             ("changes", CHANGES_EVERY, check_flight_changes),
-            ("billing", BILLING_EVERY, run_monthly_invoicing))
+            ("billing", BILLING_EVERY, run_monthly_invoicing), *_extra_jobs)
+    last = {name: 0.0 for name, _every, _job in jobs}
     time.sleep(30)  # let the server finish starting
     while True:
         for name, every, job in jobs:

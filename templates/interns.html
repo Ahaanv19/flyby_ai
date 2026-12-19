@@ -225,6 +225,7 @@
                   {% for d in p.days %}<div><span class="d">{{ d.label }}</span><span>{{ d.shiftText }}</span><span class="h">{{ d.hours }} h</span></div>{% endfor %}
                 </div>
                 {% if p.note %}<span class="note">Note: “{{ p.note }}”</span>{% endif %}
+                {% if p.reflection %}<a class="note" href="/employees/{{ e.id }}/manage#reflections">Reflection for this week: read and reply</a>{% endif %}
               </div>
               {% endfor %}
             </div>

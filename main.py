@@ -85,6 +85,8 @@ from model.people import (EVALUATION_AREAS, EVALUATION_KINDS, GOAL_STATUSES, HEL
                           RATING_LABELS, TIME_OFF_KINDS, Announcement, AnnouncementRead, EmployeeDetails, Evaluation,
                           HelpRequest, LearningGoal, Policy, PolicyAck, TimeOff, accepted_versions, ensurePeopleColumns,
                           paragraphs, policies_due, text_blocks, unread_announcements)
+from model.people import (FIRST_WEEK_DAYS, FIRST_WEEK_MAX, MENTOR_NOTE_MAX, REFLECTION_FIELDS, REFLECTION_MAX,
+                          ClockPunch, FirstWeekPlan, MentorNote, PortalReminder, ReflectionReply, WeeklyReflection)
 
 # database Initialization functions
 from model.user import User, Profile, ensureProfileColumns, initUsers
@@ -751,7 +753,8 @@ def _employee_row(intern, hours, certificate, pending=()):
            "uploadedBy": uploader.name if uploader else None, "portal": _portal_summary(intern.portal_account()),
            "startedOn": _local_date_of(intern._start_date),
            "pending": [{**_timecard_view(card, week_dates(intern._start_date, card._week)),
-                        "weekLabel": _week_label(intern, card._week), "approvedHours": weeks.get(card._week)}
+                        "weekLabel": _week_label(intern, card._week), "approvedHours": weeks.get(card._week),
+                        "reflection": bool(_reflection_pairs(intern.id, card._week))}
                        for card in pending]}
     if certificate:
         row["certificate"] = {**certificate.read(), "issuedOn": _local_date(certificate._issued_at),
@@ -1512,7 +1515,8 @@ def employee_profile():
     return _render_portal("portal/profile.html", account, employee, is_admin, active="profile", details=details,
                           hours=_hours_summary(employee), certificates=certificates, documents=documents,
                           supervisor=_supervisor_for(account, employee), supervisor_email=SUPERVISOR_EMAIL,
-                          admin_onboarding=ADMIN_ONBOARDING_LABEL, extras=_profile_extras(account, employee))
+                          admin_onboarding=ADMIN_ONBOARDING_LABEL, extras=_profile_extras(account, employee),
+                          first_week=_first_week_view(employee))
 
 
 # Code 39 (any barcode scanner reads it): nine bars and spaces per character, three of them wide.
@@ -1636,10 +1640,13 @@ def employee_timecard():
         "needsPhoto": not _has_photo(employee),
         "timeOff": _time_off_marks(employee, dates),
     }
+    locked = card["status"] == "pending" or bool(card["startsOn"]) or card["needsPhoto"]
     return _render_portal("portal/timecard.html", account, employee, is_admin, active="timecard", card=card,
                           weeks=list(states.values()), current_week=current, last_week=len(states), max_note=MAX_NOTE,
                           max_shifts=MAX_SHIFTS, start_date=_local_date_of(employee._start_date),
-                          total=_hours_summary(employee)["total"])
+                          total=_hours_summary(employee)["total"], reflection=_reflection_for_page(employee, week),
+                          reflection_fields=REFLECTION_FIELDS, reflection_max=REFLECTION_MAX,
+                          clock=_clock_view(employee, week, current, locked))
 
 
 def _notify_timecard_submitted(employee, card, correction):
@@ -1653,7 +1660,8 @@ def _notify_timecard_submitted(employee, card, correction):
     days = [(day["label"], _shift_text(day["shifts"]), f'{day["hours"]} h') for day in card.days(dates) if day["shifts"]]
     subject, text, html = hours_submitted(employee._name, card._week, format_hours(card._centihours), card._note,
                                           f"{_base_url()}/employees", correction=correction, days=days,
-                                          week_label=_week_label(employee, card._week))
+                                          week_label=_week_label(employee, card._week),
+                                          reflection=_reflection_pairs(employee.id, card._week))
     ok, problem = mailer.send_now(HOURS_APPROVER_EMAIL, subject, text, html, kind="hours_submitted",
                                   reply_to=employee._email)
     card._notified_at = utcnow() if ok else card._notified_at
@@ -2459,10 +2467,17 @@ def employee_goals():
         return response
     account, employee, is_admin = person
     evaluations = [_evaluation_view(item, employee) for item in _shared_evaluations(employee)]
+    try:
+        notes = _mentor_note_views(employee.id, MentorNote.EMPLOYEE, employee.id)
+    except Exception as error:  # noqa: BLE001 — the page opens without the 1:1 notes
+        db.session.rollback()
+        app.logger.warning("1:1 notes unavailable: %s", error)
+        notes = None
     return _render_portal("portal/goals.html", account, employee, is_admin, active="goals",
                           goals=_goal_views(employee), evaluations=evaluations,
                           mentor=_mentor_view(_mentor_for(employee, EmployeeDetails.of(employee.id))),
-                          supervisor=_supervisor_for(account, employee))
+                          supervisor=_supervisor_for(account, employee), notes=notes, note_max=MENTOR_NOTE_MAX,
+                          today=_local_today().isoformat())
 
 
 @app.route('/me/evaluations/<evaluation_id>')
@@ -2667,7 +2682,11 @@ def employees_manage(intern_id):
         evaluations=[_evaluation_view(item, intern) for item in evaluations],
         time_off=[_time_off_view(item, intern) for item in time_off],
         questions=[_question_view(item, intern) for item in questions], policies=policies,
-        hours=_hours_summary(intern))
+        hours=_hours_summary(intern), documents=_console_documents(intern), first_week=_first_week_editor(intern),
+        reflections=[_reflection_view(item, intern) for item in WeeklyReflection.query.filter_by(_intern_id=intern.id)
+                     .order_by(WeeklyReflection._week.desc()).all() if not item.is_empty],
+        notes=_mentor_note_views(intern.id, MentorNote.ADMIN, current_user.uuid, can_delete_any=True),
+        note_max=MENTOR_NOTE_MAX, today=_local_today().isoformat())
 
 
 @app.route('/employees/<intern_id>/mentor', methods=['POST'])
@@ -3261,6 +3280,711 @@ def employees_update_policy(policy_id):
         sent, failed = _email_policy(policy, updated=True)
         message += f' Emailed {sent} {"person" if sent == 1 else "people"}' + (f', {failed} didn\'t send.' if failed else '.')
     return jsonify({'message': message, 'version': policy._version}), 200
+
+
+# ---------------------------------------------------------------------------
+# FlybyPath: documents from the console, weekly reflections, a first-week
+# plan, clocking in from the timecard, 1:1 notes and scheduled reminders.
+# All in NEW tables (model/people.py). A clock-out adds a shift to the week's
+# timecard draft exactly as typing it would; nothing else here touches a
+# timecard, approved hours, an employee row or a login.
+# ---------------------------------------------------------------------------
+
+def _local_now():
+    """(Flyby's local date, the local time as "HH:MM")."""
+    from datetime import timezone
+    from zoneinfo import ZoneInfo
+    from model.base import utcnow
+    now = utcnow().replace(tzinfo=timezone.utc)
+    try:
+        now = now.astimezone(ZoneInfo(CERT_TIMEZONE))
+    except Exception:  # noqa: BLE001
+        pass
+    return now.date(), f"{now:%H:%M}"
+
+
+def _time_text(value):
+    """"13:05" → "1:05 PM"."""
+    hours = int(value[:2])
+    return f"{hours % 12 or 12}:{value[3:]} {'AM' if hours < 12 else 'PM'}"
+
+
+def _short_day(day):
+    return f"{day:%a}, {day:%b} {day.day}"
+
+
+# --- documents (console) ------------------------------------------------------------
+
+def _console_documents(intern):
+    return [{"id": item.id, "title": item._title, "detail": item._detail or "", "filename": item._filename,
+             "addedOn": _local_date(item._added_at),
+             "url": url_for('employees_document_file', intern_id=intern.id, document_id=item.id)}
+            for item in InternDocument.query.filter_by(_intern_id=intern.id)
+            .order_by(InternDocument._added_at.desc()).all()]
+
+
+def _document_or_none(intern_id, document_id):
+    item = db.session.get(InternDocument, document_id)
+    return item if item is not None and item._intern_id == intern_id else None
+
+
+@app.route('/employees/<intern_id>/documents/<document_id>')
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_document_file(intern_id, document_id):
+    item = _document_or_none(intern_id, document_id)
+    if item is None:
+        abort(404)
+    return _send_private_pdf(item._file_path, item._filename)
+
+
+@app.route('/employees/<intern_id>/documents', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_add_document(intern_id):
+    """Add a PDF to someone's Documents and, if asked, email them that it's there."""
+    from api.email_templates import document_added
+    if not _same_origin():
+        return jsonify({'error': 'Request refused.'}), 403
+    intern = _intern_or_404(intern_id)
+    if intern is None:
+        return jsonify({'error': 'No such employee.'}), 404
+    upload = request.files.get('file')
+    if upload is None or not upload.filename:
+        return jsonify({'error': 'Choose a PDF to add.'}), 400
+    try:
+        title = _field(request.form, "title", 120, "a title", required=True)
+        detail = _field(request.form, "detail", 160, "the description")
+    except _Invalid as problem:
+        return jsonify({'error': str(problem)}), 400
+    data = upload.read(INTERN_LETTER_MAX_BYTES + 1)
+    if len(data) > INTERN_LETTER_MAX_BYTES:
+        return jsonify({'error': 'That file is over 10 MB.'}), 400
+    if not data.startswith(b"%PDF"):
+        return jsonify({'error': "That file isn't a PDF. Save it as a PDF and add it again."}), 400
+    item = _store_employee_document(intern, title, upload.filename, data, detail=detail, added_by=current_user.uuid)
+    AuditLog.record(current_user.uuid, "employee_document_added", True, target_type="intern", target_id=intern.id,
+                    document_id=item.id)
+    message, emailed = f"Added “{title}” to {intern._name}'s Documents.", None
+    if request.form.get("email") == "yes":
+        emailed, problem = _send_people_email(intern._email, document_added(intern._name, title, _site('/me')),
+                                              kind="document_added")
+        message += f" Emailed {intern._email}." if emailed else f" The email didn't send: {problem}"
+    return jsonify({'message': message, 'emailed': emailed}), 201
+
+
+@app.route('/employees/<intern_id>/documents/<document_id>/delete', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_delete_document(intern_id, document_id):
+    """Take a PDF out of someone's Documents (the file is deleted too)."""
+    _body, error = _console_post()
+    if error:
+        return error
+    item = _document_or_none(intern_id, document_id)
+    if item is None:
+        return jsonify({'error': 'No such document.'}), 404
+    relative, title = item._file_path, item._title
+    path = os.path.realpath(os.path.join(app.instance_path, relative or ""))
+    root = os.path.realpath(os.path.join(app.instance_path, "interns"))
+    db.session.delete(item)
+    db.session.commit()
+    if relative and path.startswith(root + os.sep) and os.path.isfile(path):
+        try:
+            os.remove(path)
+        except OSError as problem:
+            app.logger.warning("document file not removed: %s", problem)
+    AuditLog.record(current_user.uuid, "employee_document_removed", True, target_type="intern", target_id=intern_id,
+                    document_id=document_id)
+    return jsonify({'message': f"Removed “{title}”."}), 200
+
+
+# --- weekly reflections ---------------------------------------------------------------
+
+def _reflection_pairs(intern_id, week):
+    """[(question, answer), ...] they answered for a week, for the approver's email."""
+    try:
+        item = WeeklyReflection.of(intern_id, week)
+    except Exception as error:  # noqa: BLE001 — the timecard email goes out without it
+        db.session.rollback()
+        app.logger.warning("reflection unavailable: %s", error)
+        return []
+    if item is None:
+        return []
+    return [(label, getattr(item, column).strip()) for _key, column, label in REFLECTION_FIELDS
+            if (getattr(item, column) or "").strip()]
+
+
+def _reflection_view(item, intern=None):
+    replies = (ReflectionReply.query.filter_by(_reflection_id=item.id).order_by(ReflectionReply._created_at).all())
+    view = {"id": item.id, "week": item._week, "text": item.read(), "updatedOn": _local_date(item._updated_at),
+            "answers": [{"label": label, "paragraphs": paragraphs(getattr(item, column))}
+                        for _key, column, label in REFLECTION_FIELDS if (getattr(item, column) or "").strip()],
+            "replies": [{"by": reply._author_name, "on": _local_date(reply._created_at),
+                         "paragraphs": paragraphs(reply._body), "emailError": reply._email_error} for reply in replies]}
+    if intern is not None:
+        view["weekLabel"] = _week_label(intern, item._week)
+    return view
+
+
+def _reflection_for_page(employee, week):
+    """The reflection shown on the timecard for one week, or None if there's none yet."""
+    try:
+        item = WeeklyReflection.of(employee.id, week)
+        return _reflection_view(item) if item is not None else None
+    except Exception as error:  # noqa: BLE001 — the timecard opens without it
+        db.session.rollback()
+        app.logger.warning("reflection unavailable: %s", error)
+        return None
+
+
+@app.route('/me/reflection', methods=['POST'])
+@limiter.limit(PROFILE_ACTION_LIMIT)
+def employee_save_reflection():
+    """Save the three short answers for a week: worked on, learned, blocking. All optional."""
+    from sqlalchemy.exc import IntegrityError
+    from model.base import utcnow
+    from model.timecard import week_dates
+    person, body, error = _profile_post()
+    if error:
+        return error
+    _account, employee, _is_admin = person
+    try:
+        week = int(body.get('week'))
+    except (TypeError, ValueError):
+        week = 0
+    if not 1 <= week <= MAX_WEEK:
+        return jsonify({'error': f'Choose a week from 1 to {MAX_WEEK}.'}), 400
+    dates = week_dates(employee._start_date, week)
+    if dates and dates[0] > _local_today():
+        return jsonify({'error': f'Week {week} starts {_local_date_of(dates[0])}. Write about it once it has started.'}), 400
+    try:
+        values = {column: _field(body, key, REFLECTION_MAX, f"“{label}”", multiline=True)
+                  for key, column, label in REFLECTION_FIELDS}
+    except _Invalid as problem:
+        return jsonify({'error': str(problem)}), 400
+    item = WeeklyReflection.of(employee.id, week)
+    if item is None and not any(values.values()):
+        return jsonify({'message': 'Nothing to save yet.'}), 200
+    if item is None:
+        item = WeeklyReflection(_intern_id=employee.id, _week=week)
+        db.session.add(item)
+    for column, value in values.items():
+        setattr(item, column, value)
+    item._updated_at = utcnow()
+    if item.is_empty and item.id and not ReflectionReply.query.filter_by(_reflection_id=item.id).count():
+        db.session.delete(item)
+        db.session.commit()
+        return jsonify({'message': f'Week {week} reflection cleared.'}), 200
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify({'error': 'It was just saved somewhere else. Reload the page and try again.'}), 409
+    return jsonify({'message': f'Week {week} reflection saved.'}), 200
+
+
+@app.route('/employees/<intern_id>/reflections/<reflection_id>/reply', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_reply_reflection(intern_id, reflection_id):
+    """Reply to someone's weekly reflection. They get the reply by email and see it on their timecard."""
+    from api.email_templates import reflection_replied
+    body, error = _console_post()
+    if error:
+        return error
+    intern = _intern_or_404(intern_id)
+    item = db.session.get(WeeklyReflection, reflection_id)
+    if intern is None or item is None or item._intern_id != intern.id:
+        return jsonify({'error': 'No such reflection.'}), 404
+    try:
+        text = _field(body, "body", 2000, "your reply", required=True, multiline=True)
+    except _Invalid as problem:
+        return jsonify({'error': str(problem)}), 400
+    reply = ReflectionReply(_reflection_id=item.id, _author_id=current_user.uuid, _author_name=_actor_name(), _body=text)
+    db.session.add(reply)
+    db.session.commit()
+    ok, problem = _send_people_email(intern._email, reflection_replied(
+        intern._name, _week_label(intern, item._week), reply._author_name, text,
+        _site(f"/me/timecard?week={item._week}#reflection")), kind="reflection_reply")
+    reply._email_error = problem
+    db.session.commit()
+    AuditLog.record(current_user.uuid, "reflection_replied", True, target_type="intern", target_id=intern.id,
+                    week=item._week, emailed=bool(ok))
+    sent = f" Emailed {intern._email}." if ok else f" The email didn't send: {problem}"
+    return jsonify({'message': f"Reply saved.{sent}", 'emailed': ok}), 201
+
+
+# --- first-week plan --------------------------------------------------------------------
+
+def _first_week_view(employee, today=None):
+    """The "Your first week" card on the profile, or None (no plan, or week 1 is over)."""
+    from model.timecard import week_dates
+    try:
+        plan = FirstWeekPlan.of(employee.id)
+    except Exception as error:  # noqa: BLE001 — the profile opens without it
+        db.session.rollback()
+        app.logger.warning("first-week plan unavailable: %s", error)
+        return None
+    if plan is None or not plan.has_any:
+        return None
+    dates, today = week_dates(employee._start_date, 1), today or _local_today()
+    if dates and today > dates[-1]:
+        return None
+    days = [{"label": _short_day(dates[index]) if dates else f"Day {index + 1}", "day": index + 1,
+             "lines": [line for line in text.splitlines() if line.strip()],
+             "today": bool(dates and dates[index] == today)}
+            for index, text in enumerate(plan.days) if text.strip()]
+    if not dates:
+        countdown = None
+    elif today < dates[0]:
+        left = (dates[0] - today).days
+        countdown = "Starts tomorrow" if left == 1 else f"Starts in {left} days"
+    elif today == dates[0]:
+        countdown = "Today's your first day"
+    else:
+        countdown = f"Day {(today - dates[0]).days + 1} of 7"
+    return {"days": days, "countdown": countdown, "startsOn": _local_date_of(dates[0]) if dates else None}
+
+
+def _first_week_editor(intern):
+    """The console's first-week editor for someone, or None when it's no longer useful (week 1 is over)."""
+    from model.timecard import week_dates
+    if intern.is_admin_row:
+        return None
+    dates, today = week_dates(intern._start_date, 1), _local_today()
+    if dates and today > dates[-1]:
+        return None
+    plan = FirstWeekPlan.of(intern.id)
+    texts = plan.days if plan else [""] * FIRST_WEEK_DAYS
+    return {"days": [{"label": _short_day(dates[index]) if dates else f"Day {index + 1}", "text": texts[index]}
+                     for index in range(FIRST_WEEK_DAYS)],
+            "filled": sum(1 for text in texts if text.strip()), "dated": bool(dates), "max": FIRST_WEEK_MAX,
+            "updatedOn": _local_date(plan._updated_at) if plan and plan.has_any else None}
+
+
+@app.route('/employees/<intern_id>/first-week', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_save_first_week(intern_id):
+    from model.base import utcnow
+    body, error = _console_post()
+    if error:
+        return error
+    intern = _intern_or_404(intern_id)
+    if intern is None:
+        return jsonify({'error': 'No such employee.'}), 404
+    raw = body.get("days")
+    if not isinstance(raw, list) or len(raw) != FIRST_WEEK_DAYS:
+        return jsonify({'error': 'Request refused.'}), 400
+    texts = []
+    for index, value in enumerate(raw):
+        text = str(value or "").replace("\r\n", "\n").strip()
+        if len(text) > FIRST_WEEK_MAX:
+            return jsonify({'error': f'Keep day {index + 1} under {FIRST_WEEK_MAX} characters.'}), 400
+        texts.append(text)
+    plan = FirstWeekPlan.of(intern.id)
+    if plan is None and not any(texts):
+        return jsonify({'message': 'Nothing to save yet.'}), 200
+    if plan is None:
+        plan = FirstWeekPlan(_intern_id=intern.id)
+        db.session.add(plan)
+    plan.set_days(texts)
+    plan._updated_by = current_user.uuid
+    plan._updated_at = utcnow()
+    db.session.commit()
+    AuditLog.record(current_user.uuid, "first_week_saved", True, target_type="intern", target_id=intern.id)
+    first = intern._name.split()[0]
+    if not any(texts):
+        return jsonify({'message': f"First-week plan cleared. It's gone from {first}'s profile."}), 200
+    return jsonify({'message': f"First-week plan saved. It's on {first}'s profile until their first week ends."}), 200
+
+
+# --- clock in / clock out ------------------------------------------------------------------
+
+def _clock_view(employee, week, current_week, locked):
+    """The Clock in / Clock out line on the timecard: only on this week's card, and not while it's locked."""
+    if current_week is None or week != current_week or locked:
+        return None
+    try:
+        punch = db.session.get(ClockPunch, employee.id)
+    except Exception as error:  # noqa: BLE001 — the timecard works without it
+        db.session.rollback()
+        app.logger.warning("clock punch unavailable: %s", error)
+        return None
+    today, _now = _local_now()
+    if punch is None:
+        return {"state": "out"}
+    if punch._day == today:
+        return {"state": "in", "at": _time_text(punch._clock_in), "since": punch._clock_in}
+    return {"state": "stale", "day": _short_day(punch._day), "at": _time_text(punch._clock_in)}
+
+
+@app.route('/me/timecard/clock', methods=['POST'])
+@limiter.limit("30 per minute; 300 per day")
+def employee_clock():
+    """Clock in now, clock out now (adds the shift to this week's draft), or clear a forgotten clock-in."""
+    from sqlalchemy.exc import IntegrityError
+    from model.base import utcnow
+    from model.timecard import TimecardError, parse_entries, week_dates, week_for
+    person, body, error = _profile_post()
+    if error:
+        return error
+    _account, employee, _is_admin = person
+    action = body.get('action')
+    if action not in ('in', 'out', 'clear'):
+        return jsonify({'error': 'Request refused.'}), 400
+    punch = db.session.get(ClockPunch, employee.id)
+    if action == 'clear':
+        if punch is not None:
+            db.session.delete(punch)
+            db.session.commit()
+        return jsonify({'message': 'Clock-in cleared.'}), 200
+    if not _has_photo(employee):
+        return jsonify({'error': 'Upload your profile photo first. Your timecard unlocks once your photo is '
+                                 'on your profile.'}), 409
+    today, now = _local_now()
+    week = week_for(employee._start_date, today, MAX_WEEK)
+    if week is None:
+        if employee._start_date:
+            return jsonify({'error': f'Your first week starts {_local_date_of(employee._start_date)}. '
+                                     'Clock in once it has started.'}), 409
+        return jsonify({'error': "Your start date isn't set yet, so there's no week to clock in to. "
+                                 "Type your shifts on the timecard instead."}), 409
+    card = Timecard.open_for(employee.id, week)
+    if card is not None and card._status == Timecard.PENDING:
+        return jsonify({'error': f'Week {week} is waiting for approval. Withdraw it to clock in or out.'}), 409
+
+    if action == 'in':
+        if punch is not None and punch._day == today:
+            return jsonify({'error': f"You're already clocked in (since {_time_text(punch._clock_in)})."}), 409
+        if punch is not None:
+            db.session.delete(punch)
+            db.session.flush()
+        db.session.add(ClockPunch(_intern_id=employee.id, _day=today, _clock_in=now))
+        try:
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            return jsonify({'error': "You're already clocked in. Reload the page."}), 409
+        return jsonify({'message': f'Clocked in at {_time_text(now)}. Clock out when you stop.'}), 200
+
+    if punch is None:
+        return jsonify({'error': "You're not clocked in."}), 409
+    if punch._day != today:
+        return jsonify({'error': f"You clocked in on {_short_day(punch._day)} at {_time_text(punch._clock_in)} "
+                                 "and didn't clock out. Type that shift on the timecard, then clear the clock-in."}), 409
+    if now <= punch._clock_in:
+        return jsonify({'error': 'You clocked in less than a minute ago. Clock out a little later.'}), 409
+    dates = week_dates(employee._start_date, week)
+    base = card or Timecard.last_reviewed(employee.id, week)
+    entries = {key: [list(shift) for shift in shifts] for key, shifts in (base.entries if base else {}).items()}
+    entries.setdefault(str((today - dates[0]).days), []).append([punch._clock_in, now])
+    try:
+        entries, minutes = parse_entries(entries, dates, today)
+    except TimecardError as problem:
+        return jsonify({'error': f"{problem} You're still clocked in: fix the timecard first, or clear the "
+                                 "clock-in and type the shift."}), 409
+    if card is None:
+        card = Timecard(_intern_id=employee.id, _week=week, _status=Timecard.DRAFT, _note=base._note if base else None)
+        db.session.add(card)
+    card.set_entries(entries, minutes)
+    card._updated_at = utcnow()
+    shift = f"{_time_text(punch._clock_in)}–{_time_text(now)}"
+    db.session.delete(punch)
+    db.session.commit()
+    return jsonify({'message': f'Clocked out. {shift} is on your Week {week} timecard ({card.hours} hours this '
+                               'week). Submit the week when it\'s done.', 'hours': card.hours}), 200
+
+
+@app.route('/me/manifest.webmanifest')
+def employee_manifest():
+    """Lets a phone add FlybyPath to its home screen, opening on the timecard."""
+    manifest = {
+        "name": "FlybyPath", "short_name": "FlybyPath", "start_url": "/me/timecard", "scope": "/",
+        "display": "standalone", "background_color": "#F2F3F5", "theme_color": "#13213F",
+        "icons": [{"src": "/static/assets/flybypath-192.png", "sizes": "192x192", "type": "image/png"},
+                  {"src": "/static/assets/flybypath-512.png", "sizes": "512x512", "type": "image/png"}],
+    }
+    response = app.response_class(json.dumps(manifest), mimetype="application/manifest+json")
+    response.headers["Cache-Control"] = "public, max-age=86400"
+    return response
+
+
+# --- 1:1 notes ------------------------------------------------------------------------------
+
+def _mentor_note_views(intern_id, viewer_kind, viewer_id, can_delete_any=False):
+    views = []
+    for item in (MentorNote.query.filter_by(_intern_id=intern_id)
+                 .order_by(MentorNote._met_on.desc(), MentorNote._created_at.desc()).all()):
+        mine = item._author_kind == viewer_kind and item._author_id == viewer_id
+        views.append({"id": item.id, "metOn": _local_date_of(item._met_on), "metOnIso": item._met_on.isoformat(),
+                      "notes": paragraphs(item._notes), "nextSteps": paragraphs(item._next_steps),
+                      "raw": {"notes": item._notes, "nextSteps": item._next_steps or ""}, "by": item._author_name,
+                      "mine": mine, "canDelete": mine or can_delete_any})
+    return views
+
+
+def _mentor_note_input(body):
+    met_on = _day_field(body, "metOn", "the day you met")
+    if met_on > _local_today():
+        raise _Invalid("Choose the day you met, not a future date.")
+    notes = _field(body, "notes", MENTOR_NOTE_MAX, "what you talked about", required=True, multiline=True)
+    next_steps = _field(body, "nextSteps", MENTOR_NOTE_MAX, "the next steps", multiline=True)
+    return met_on, notes, next_steps
+
+
+def _change_mentor_note(item, body, may_edit, may_delete):
+    """Edit or delete one note (body action: edit | delete). Returns the response."""
+    from model.base import utcnow
+    action = body.get("action", "edit")
+    if action == "delete":
+        if not may_delete:
+            return jsonify({'error': 'Only whoever wrote these notes can delete them.'}), 403
+        db.session.delete(item)
+        db.session.commit()
+        return jsonify({'message': '1:1 notes deleted.'}), 200
+    if action != "edit":
+        return jsonify({'error': 'Request refused.'}), 400
+    if not may_edit:
+        return jsonify({'error': 'Only whoever wrote these notes can change them.'}), 403
+    try:
+        item._met_on, item._notes, item._next_steps = _mentor_note_input(body)
+    except _Invalid as problem:
+        return jsonify({'error': str(problem)}), 400
+    item._updated_at = utcnow()
+    db.session.commit()
+    return jsonify({'message': '1:1 notes saved.'}), 200
+
+
+@app.route('/me/one-on-ones', methods=['POST'])
+@limiter.limit(PROFILE_ACTION_LIMIT)
+def employee_add_mentor_note():
+    person, body, error = _profile_post()
+    if error:
+        return error
+    _account, employee, _is_admin = person
+    try:
+        met_on, notes, next_steps = _mentor_note_input(body)
+    except _Invalid as problem:
+        return jsonify({'error': str(problem)}), 400
+    db.session.add(MentorNote(_intern_id=employee.id, _met_on=met_on, _notes=notes, _next_steps=next_steps,
+                              _author_kind=MentorNote.EMPLOYEE, _author_id=employee.id, _author_name=employee._name))
+    db.session.commit()
+    return jsonify({'message': '1:1 notes added.'}), 201
+
+
+@app.route('/me/one-on-ones/<note_id>', methods=['POST'])
+@limiter.limit(PROFILE_ACTION_LIMIT)
+def employee_change_mentor_note(note_id):
+    person, body, error = _profile_post()
+    if error:
+        return error
+    _account, employee, _is_admin = person
+    item = db.session.get(MentorNote, note_id)
+    if item is None or item._intern_id != employee.id:
+        return jsonify({'error': 'No such notes.'}), 404
+    mine = item._author_kind == MentorNote.EMPLOYEE and item._author_id == employee.id
+    return _change_mentor_note(item, body, may_edit=mine, may_delete=mine)
+
+
+@app.route('/employees/<intern_id>/one-on-ones', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_add_mentor_note(intern_id):
+    body, error = _console_post()
+    if error:
+        return error
+    intern = _intern_or_404(intern_id)
+    if intern is None:
+        return jsonify({'error': 'No such employee.'}), 404
+    try:
+        met_on, notes, next_steps = _mentor_note_input(body)
+    except _Invalid as problem:
+        return jsonify({'error': str(problem)}), 400
+    db.session.add(MentorNote(_intern_id=intern.id, _met_on=met_on, _notes=notes, _next_steps=next_steps,
+                              _author_kind=MentorNote.ADMIN, _author_id=current_user.uuid, _author_name=_actor_name()))
+    db.session.commit()
+    return jsonify({'message': f"1:1 notes added. {intern._name.split()[0]} can read them on their Goals page."}), 201
+
+
+@app.route('/employees/<intern_id>/one-on-ones/<note_id>', methods=['POST'])
+@login_required
+@admin_required
+@ip_allowlist()
+def employees_change_mentor_note(intern_id, note_id):
+    body, error = _console_post()
+    if error:
+        return error
+    item = db.session.get(MentorNote, note_id)
+    if item is None or item._intern_id != intern_id:
+        return jsonify({'error': 'No such notes.'}), 404
+    mine = item._author_kind == MentorNote.ADMIN and item._author_id == current_user.uuid
+    return _change_mentor_note(item, body, may_edit=mine, may_delete=True)
+
+
+# --- reminders (the scheduler runs these every 15 minutes) -------------------------------
+
+REMINDERS_EVERY = 15 * 60
+PHOTO_REMINDER_DAYS = 7          # the photo reminder goes this many days (or fewer) before a start date
+FRIDAY_REMINDER_HOUR = 15        # 3 PM Friday, Flyby time
+DIGEST_HOUR = 8                  # 8 AM Monday, Flyby time
+DAYTIME = (9, 21)                # the photo reminder only goes out between 9 AM and 9 PM
+
+
+def _claim_reminder(kind, key, intern_id=None):
+    """Claim a reminder before sending it, so no process sends it twice. The row, or None if it's taken."""
+    from sqlalchemy.exc import IntegrityError
+    if PortalReminder.query.filter_by(_kind=kind, _key=key).first() is not None:
+        return None
+    row = PortalReminder(_kind=kind, _key=key, _intern_id=intern_id)
+    db.session.add(row)
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return None
+    return row
+
+
+def _finish_reminder(row, ok, problem=None, result=None):
+    from model.base import utcnow
+    row._sent_at = utcnow() if ok else None
+    row._result = (result or (None if ok else (problem or "The email couldn't be sent.")) or "")[:255] or None
+    db.session.commit()
+
+
+def _reminder_people():
+    """Everyone on the list who isn't an admin and has set up their portal login."""
+    people = []
+    for row in Intern.query.order_by(Intern._created_at).all():
+        account = row.portal_account()
+        if not row.is_admin_row and account is not None and not account._setup_pending:
+            people.append(row)
+    return people
+
+
+def _off_today(employee, today):
+    return TimeOff.query.filter(TimeOff._intern_id == employee.id, TimeOff._status == TimeOff.APPROVED,
+                                TimeOff._first_day <= today, TimeOff._last_day >= today).first() is not None
+
+
+def _send_timecard_reminders(today):
+    """Friday: anyone whose timecard for this week isn't submitted (or approved) gets a nudge, once a week."""
+    from api.email_templates import timecard_reminder
+    from model.timecard import week_for
+    sent = 0
+    for row in _reminder_people():
+        week = week_for(row._start_date, today, MAX_WEEK)
+        if week is None:
+            continue
+        card = Timecard.open_for(row.id, week)
+        if card is not None and card._status == Timecard.PENDING:
+            continue
+        if InternHours.query.filter_by(_intern_id=row.id, _week=week).first() is not None or _off_today(row, today):
+            continue
+        claim = _claim_reminder("timecard_friday", f"{row.id}:{week}", row.id)
+        if claim is None:
+            continue
+        ok, problem = _send_people_email(row._email, timecard_reminder(
+            row._name, _week_label(row, week), card is not None, _site(f"/me/timecard?week={week}")),
+            kind="timecard_reminder")
+        _finish_reminder(claim, ok, problem)
+        sent += 1 if ok else 0
+    return sent
+
+
+def _digest_sections(today):
+    """What's waiting for an admin: [(title, [(who, what), ...]), ...]."""
+    from datetime import timedelta
+    from model.base import utcnow
+    people = {row.id: row for row in Intern.query.all()}
+    name = lambda intern_id: people[intern_id]._name if intern_id in people else "Someone"  # noqa: E731
+    timecards = [(name(card._intern_id), f"{_week_label(people[card._intern_id], card._week)} · "
+                                         f"{format_hours(card._centihours)} hours")
+                 for card in Timecard.query.filter_by(_status=Timecard.PENDING).order_by(Timecard._submitted_at).all()
+                 if card._intern_id in people]
+    time_off = [(name(item._intern_id), f"{_range_text(item._first_day, item._last_day)} · {item._kind}")
+                for item in TimeOff.query.filter_by(_status=TimeOff.PENDING).order_by(TimeOff._first_day).all()]
+    questions = [(name(item._intern_id), item._subject)
+                 for item in HelpRequest.query.filter_by(_status=HelpRequest.OPEN).order_by(HelpRequest._created_at).all()]
+    replied = {reply._reflection_id for reply in ReflectionReply.query.all()}
+    recent = utcnow() - timedelta(days=21)
+    reflections = [(name(item._intern_id), _week_label(people[item._intern_id], item._week))
+                   for item in WeeklyReflection.query.filter(WeeklyReflection._updated_at >= recent)
+                   .order_by(WeeklyReflection._updated_at).all()
+                   if item.id not in replied and not item.is_empty and item._intern_id in people]
+    return [("Timecards to approve", timecards), ("Time off to decide", time_off),
+            ("Questions to answer", questions), ("Reflections without a reply", reflections)]
+
+
+def _send_monday_digest(today):
+    """Monday morning: one email to the approver with everything waiting (none when nothing is)."""
+    from api.email_templates import admin_digest
+    claim = _claim_reminder("monday_digest", today.isoformat())
+    if claim is None:
+        return 0
+    sections = _digest_sections(today)
+    if not any(lines for _title, lines in sections):
+        _finish_reminder(claim, False, result="Nothing waiting")
+        return 0
+    ok, problem = _send_people_email(HOURS_APPROVER_EMAIL, admin_digest(sections, _site("/employees")),
+                                     kind="admin_digest")
+    _finish_reminder(claim, ok, problem)
+    return 1 if ok else 0
+
+
+def _send_photo_reminders(today):
+    """A week or less before someone starts, if they still have no profile photo: one email."""
+    from api.email_templates import photo_reminder
+    sent = 0
+    for row in _reminder_people():
+        if not row._start_date or _has_photo(row):
+            continue
+        days_left = (row._start_date - today).days
+        if not 0 <= days_left <= PHOTO_REMINDER_DAYS:
+            continue
+        claim = _claim_reminder("photo_before_start", row.id, row.id)
+        if claim is None:
+            continue
+        ok, problem = _send_people_email(row._email, photo_reminder(
+            row._name, _local_date_of(row._start_date), days_left, _site("/me")), kind="photo_reminder")
+        _finish_reminder(claim, ok, problem)
+        sent += 1 if ok else 0
+    return sent
+
+
+def run_portal_reminders(now=None):
+    """The scheduler's entry point. ``now`` (a local datetime) is for tests. The dev server (debug mode)
+    never sends these unless PORTAL_REMINDERS=1, so a local copy of the data can't email anyone."""
+    from datetime import timezone
+    from zoneinfo import ZoneInfo
+    from model.base import utcnow
+    if now is None and app.debug and os.getenv("PORTAL_REMINDERS", "").lower() not in ("1", "true", "yes"):
+        return 0
+    if now is None:
+        now = utcnow().replace(tzinfo=timezone.utc)
+        try:
+            now = now.astimezone(ZoneInfo(CERT_TIMEZONE))
+        except Exception:  # noqa: BLE001
+            pass
+    today, sent = now.date(), 0
+    if now.weekday() == 4 and now.hour >= FRIDAY_REMINDER_HOUR:
+        sent += _send_timecard_reminders(today)
+    if now.weekday() == 0 and now.hour >= DIGEST_HOUR:
+        sent += _send_monday_digest(today)
+    if DAYTIME[0] <= now.hour < DAYTIME[1]:
+        sent += _send_photo_reminders(today)
+    return sent
+
+
+background_jobs.add_job("portal_reminders", REMINDERS_EVERY, run_portal_reminders)
 
 
 @app.route('/companies/<company_id>/<decision>', methods=['POST'])
