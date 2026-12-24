@@ -5,7 +5,12 @@ Flyby AI — work that runs on its own schedule.
                      who turned on "Weekly summary" in Settings.
     flight changes   every 30 minutes, asks Duffel whether the airline changed
                      or cancelled an upcoming flight Flyby booked, and emails
-                     the traveler once per change ("Flight disruptions").
+                     the traveler once per change ("Flight disruptions"). When
+                     the change means money is owed (a refund, EU261...), the
+                     claim is saved and the same email says so (api/claims.py).
+    flight status    every 30 minutes, with FLIGHTAWARE_API_KEY set: each booked
+                     flight is looked up once, the day after it flew; a 3 h+
+                     late landing or a cancellation becomes a claim.
     company invoices from the 1st of each month, sends each company Flyby bills
                      by invoice last month's Stripe invoice, once (only with
                      COMPANY_BILLING_ENABLED and BILLING_AUTO_INVOICE on; see
@@ -72,9 +77,11 @@ def _ensure_started(app):
 
 def _loop(app):
     from __init__ import db
+    from api.claims import check_landed_flights
     from api.company_billing import run_monthly_invoicing
     jobs = (("weekly", WEEKLY_EVERY, send_weekly_summaries),
             ("changes", CHANGES_EVERY, check_flight_changes),
+            ("flight_status", CHANGES_EVERY, check_landed_flights),
             ("billing", BILLING_EVERY, run_monthly_invoicing), *_extra_jobs)
     last = {name: 0.0 for name, _every, _job in jobs}
     time.sleep(30)  # let the server finish starting
@@ -267,6 +274,25 @@ def check_flight_changes(today=None):
                 db.session.rollback()  # another process is reporting this one
                 continue
             user = User.query.filter_by(_uuid=trip._user_id).first()
-            if user and notify.flight_changed(user, trip.read_client(), change):
+            # What the change entitles them to (a refund, EU261 compensation...).
+            # Working it out can never stop the alert itself.
+            claims = []
+            try:
+                from api.claims import claims_from_airline_change
+                claims = claims_from_airline_change(trip, change)
+            except Exception:  # noqa: BLE001
+                logger.exception("Claims for change %s", change.get("id"))
+            if not user:
+                continue
+            if claims:
+                ok = notify.flight_changed_with_claims(
+                    user, trip.read_client(), change, [{"summary": (c._result or {}).get("summary")} for c in claims])
+                if ok:
+                    for claim in claims:
+                        claim._notified_at = datetime.utcnow()
+                    db.session.commit()
+            else:
+                ok = notify.flight_changed(user, trip.read_client(), change)
+            if ok:
                 sent += 1
     return sent

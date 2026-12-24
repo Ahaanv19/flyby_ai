@@ -1024,8 +1024,8 @@ def _segment_line(segment):
     return " · ".join(part for part in (flight, route, _moment(segment.get("departing_at"))) if part)
 
 
-def flight_changed(name, trip, change, app_url=None):
-    """The airline changed (or cancelled) a flight Flyby booked."""
+def flight_changed(name, trip, change, app_url=None, claims=None):
+    """The airline changed (or cancelled) a flight Flyby booked. ``claims``: what the change entitles them to."""
     flight = trip.get("flight") or {}
     destination = trip.get("destination") or "your trip"
     reference = flight.get("bookingReference") or ""
@@ -1047,14 +1047,71 @@ def flight_changed(name, trip, change, app_url=None):
     advice = (f"If the new times don't work, contact the airline with confirmation {reference} "
               f"about another flight or a refund." if reference else
               "If the new times don't work, contact the airline about another flight or a refund.")
+    owed_lines = [c.get("summary") for c in claims or [] if c.get("summary")]
+    if owed_lines:
+        owed_text = ("Flyby checked what the airline owes you for this: " + " ".join(owed_lines)
+                     + " Your claim is ready on the Claims page.")
+        text_lines += [owed_text, ""]
+        blocks += _paragraph(owed_text)
     text_lines.append(advice)
     blocks += _paragraph(advice, muted=True)
-    if app_url:
+    if app_url and owed_lines:
+        text_lines += ["", f"See your claim: {app_url}/claims"]
+        blocks += _button("See your claim", f"{app_url}/claims")
+    elif app_url:
         text_lines += ["", f"View your trips: {app_url}/trips"]
         blocks += _button("View your trips", f"{app_url}/trips")
     return subject, "\n".join(text_lines), _page(
         "Flight cancelled" if cancelled else "Your flight changed", blocks,
         footer="Flight change alerts can be turned off in Settings → Travel Preferences → Notifications.")
+
+
+def claim_found(name, claim, trip, app_url=None):
+    """Flyby found money an airline owes the traveler (a late landing, a cancellation)."""
+    airline = claim.get("airline") or "The airline"
+    number = claim.get("flightNumber") or "your flight"
+    when = _moment(claim.get("flightDate")) if claim.get("flightDate") else ""
+    owed = claim.get("owed") or []
+    entitlements = (claim.get("result") or {}).get("entitlements") or []
+
+    def amount(item):
+        value, currency = item.get("amount"), (item.get("currency") or "").upper()
+        sign = {"USD": "$", "EUR": "€", "GBP": "£", "CAD": "CA$"}.get(currency)
+        text = f"{value:,.0f}" if float(value).is_integer() else f"{value:,.2f}"
+        return f"{sign}{text}" if sign else f"{text} {currency}"
+
+    total = " and ".join(amount(o) for o in owed if o.get("amount"))
+    flight = " ".join(part for part in (number, when) if part)
+    subject = (f"{airline} owes you {total}: {flight}" if total
+               else f"You can get a full refund: {flight}")
+    intro = f"Hi {_first_name(name)}, " + ((claim.get("result") or {}).get("summary") or "the airline owes you money.")
+    facts = claim.get("facts") or {}
+    what = {"delay": "landed late", "cancellation": "was cancelled", "schedule_change": "was changed by the airline"}
+    happened = (f"{number} from {facts.get('origin')} to {facts.get('destination')}"
+                f"{f' on {when}' if when else ''} {what.get(claim.get('kind'), 'was disrupted')}"
+                + (f", {_minutes(facts.get('arrivalDelayMinutes'))} after its scheduled time."
+                   if claim.get("kind") == "delay" and facts.get("arrivalDelayMinutes") else "."))
+    rows = [(e.get("lawName") or e.get("law"), e.get("title")) for e in entitlements]
+    next_step = ("Flyby wrote the claim with the rules it relies on. Open it, then send it on the airline's form "
+                 "in a couple of minutes; Flyby keeps track until the airline pays.")
+    text_lines = [intro, "", happened, "", *[f"  {label}: {title}" for label, title in rows], "", next_step]
+    blocks = _paragraph(intro) + _paragraph(happened, muted=True) + _rows(rows) + _paragraph(next_step)
+    if app_url:
+        link = f"{app_url}/claims" + (f"?id={claim['id']}" if claim.get("id") else "")
+        text_lines += ["", f"See your claim: {link}"]
+        blocks += _button("See your claim", link)
+    return subject, "\n".join(text_lines), _page(
+        "Money the airline owes you", blocks,
+        footer="Flight alerts can be turned off in Settings → Travel Preferences → Notifications.")
+
+
+def _minutes(value):
+    try:
+        minutes = int(round(float(value)))
+    except (TypeError, ValueError):
+        return ""
+    hours, rest = divmod(minutes, 60)
+    return f"{hours} h {rest} min" if hours and rest else (f"{hours} h" if hours else f"{rest} min")
 
 
 def weekly_summary(name, summary, app_url=None):

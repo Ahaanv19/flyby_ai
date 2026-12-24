@@ -284,6 +284,23 @@ def flight_changed(user, trip, change):
 
 
 @_guard
+def flight_changed_with_claims(user, trip, change, claims):
+    """A change alert that also says what the change entitles them to. Follows "Flight disruptions"."""
+    if not _setting(user, "_notify_flight_disruptions"):
+        return False
+    return _send(user, "flight_changed", templates.flight_changed(
+        user.name, trip or {}, change or {}, _app_url(), claims=claims or []))
+
+
+@_guard
+def claim_found(user, claim, trip=None):
+    """Flyby found money an airline owes them (a flight that landed 3 h+ late). Follows "Flight disruptions"."""
+    if not _setting(user, "_notify_flight_disruptions"):
+        return False
+    return _send(user, "claim_found", templates.claim_found(user.name, claim or {}, trip or {}, _app_url()))
+
+
+@_guard
 def weekly_summary(user, summary):
     """The week ahead: trips and expenses. Follows "Weekly summary" (off unless turned on)."""
     if not _setting(user, "_notify_weekly_summary", default=False):

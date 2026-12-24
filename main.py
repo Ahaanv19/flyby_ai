@@ -78,6 +78,8 @@ from api.email_api import email_api
 from api.company_api import company_api, review_portal
 from api.company_billing import billing_api, summary as billing_summary, year_totals as billing_year_totals
 from model.billing import BillingCharge, BillingInvoice, ensureBillingColumns  # noqa: F401  (tables made by db.create_all)
+from api.claims import claims_api
+from model.claim import Claim, FlightStatusCheck  # noqa: F401  (tables made by db.create_all)
 from model.intern import (ADMIN_ROLE, DEFAULT_ROLE, MAX_WEEK, UNDATED_WEEKS, Intern, InternCertificate,
                           InternDocument, InternHours, ensureInternColumns, format_hours, new_flyby_id)
 from model.timecard import Timecard
@@ -117,6 +119,7 @@ app.register_blueprint(outlook_api)     # /api/outlook/* (Outlook / Microsoft 36
 app.register_blueprint(email_api)       # /api/email/*   (email status + test message)
 app.register_blueprint(company_api)     # /api/company/* (company portals: join, request, manage)
 app.register_blueprint(billing_api)     # /api/billing/* (company billing: Stripe webhook, company admin view)
+app.register_blueprint(claims_api)      # /api/claims/*  (money airlines owe travelers: delays, cancellations, bags)
 
 # Sign-in portal for @flybyai.net Google accounts (SAML IdP, api/sso_portal.py).
 from api.sso_portal import sso_portal  # noqa: E402
