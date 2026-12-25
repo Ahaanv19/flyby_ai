@@ -35,6 +35,7 @@ import logging
 import os
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import quote_plus
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from flask import Blueprint, g, jsonify, request
 
@@ -49,7 +50,9 @@ logger = logging.getLogger(__name__)
 claims_api = Blueprint('claims_api', __name__, url_prefix='/api/claims')
 
 AEROAPI_URL = "https://aeroapi.flightaware.com/aeroapi"
-STATUS_CHECKS_PER_RUN = 20
+STATUS_CHECKS_PER_RUN = 8                    # FlightAware's cheapest plan allows about 10 lookups a minute
+STATUS_RETRY_AFTER_ERROR = timedelta(minutes=25)   # no answer (rate limit, outage): ask again next run
+STATUS_RETRY_UNFINISHED = timedelta(hours=6)       # the flight hasn't landed yet: look again later
 
 # ---------------------------------------------------------------------------
 # Where to send a claim
@@ -419,7 +422,11 @@ def flight_status_configured():
 
 
 def _status_flights(ident, day):
-    """FlightAware's records for a flight number around one day, or None when it can't say."""
+    """
+    FlightAware's records for a flight number around one day. An empty list
+    means it doesn't know the flight; None means it didn't answer (no key, rate
+    limit, outage), so the question is worth asking again.
+    """
     import requests
     key = os.environ.get("FLIGHTAWARE_API_KEY", "").strip()
     if not key:
@@ -435,12 +442,29 @@ def _status_flights(ident, day):
         logger.info("Flight status for %s: %s", ident, error)
         return None
     if response.status_code >= 300:
-        logger.info("Flight status for %s: HTTP %s", ident, response.status_code)
-        return None
+        logger.warning("Flight status for %s: HTTP %s", ident, response.status_code)
+        return [] if response.status_code in (400, 404) else None
     try:
         return response.json().get("flights") or []
     except ValueError:
         return None
+
+
+def _local_departure(record):
+    """A record's scheduled departure in the origin airport's own time, as tickets show it."""
+    scheduled = rules._parse(record.get("scheduled_out") or record.get("scheduled_off"))
+    if scheduled is None:
+        return None
+    try:
+        zone = ZoneInfo((record.get("origin") or {}).get("timezone") or "UTC")
+    except (ZoneInfoNotFoundError, ValueError):
+        return scheduled
+    return scheduled.replace(tzinfo=timezone.utc).astimezone(zone).replace(tzinfo=None)
+
+
+def _finished(record):
+    """True once a flight's outcome is known: it arrived, was cancelled or was diverted."""
+    return bool(record.get("actual_in") or record.get("actual_on") or record.get("cancelled") or record.get("diverted"))
 
 
 def _pick_flight(records, leg):
@@ -452,11 +476,13 @@ def _pick_flight(records, leg):
             continue
         if (record.get("destination") or {}).get("code_iata") != leg["destination"]:
             continue
-        scheduled = rules._parse(record.get("scheduled_out") or record.get("scheduled_off"))
-        if wanted is None or scheduled is None:
-            gap = 0 if (record.get("scheduled_out") or "")[:10] == leg["flightDate"] else 99
+        scheduled = _local_departure(record)
+        if scheduled is None:
+            continue
+        if wanted is None:
+            gap = 0 if scheduled.date().isoformat() == leg["flightDate"] else 99
         else:
-            gap = abs((scheduled - wanted).total_seconds()) / 3600  # local vs UTC differ by under 15 h
+            gap = abs((scheduled - wanted).total_seconds()) / 3600
         if gap <= 15 and (best_gap is None or gap < best_gap):
             best, best_gap = record, gap
     return best
@@ -491,9 +517,11 @@ def facts_from_status(record, leg):
 
 def check_landed_flights(today=None):
     """
-    Look up each booked flight once, the day after it flew, and keep a claim
-    when it landed 3 h+ late or didn't fly. Only with FLIGHTAWARE_API_KEY.
-    Returns how many claims were found.
+    Look up each booked flight the day after it flew, and keep a claim when it
+    landed 3 h+ late or didn't fly. Only with FLIGHTAWARE_API_KEY. One answer is
+    enough; a flight is asked about again only when FlightAware didn't answer or
+    the flight was still on its way (a US evening flight is already "yesterday"
+    in UTC). Returns how many claims were found.
     """
     from sqlalchemy.exc import IntegrityError
 
@@ -520,11 +548,17 @@ def check_landed_flights(today=None):
             if not (earliest <= day < today):
                 continue
             key = f"{trip.id}:{leg['flightNumber']}:{leg['flightDate']}"[:120]
-            if db.session.get(FlightStatusCheck, key):
-                continue
+            check = db.session.get(FlightStatusCheck, key)
+            if check is not None:
+                retry_at = (check._result or {}).get("retryAfter")
+                if not retry_at or retry_at > iso(utcnow()):
+                    continue
             if queries >= STATUS_CHECKS_PER_RUN:
                 return found
-            db.session.add(FlightStatusCheck(id=key, _trip_id=trip.client_id))
+            if check is None:
+                db.session.add(FlightStatusCheck(id=key, _trip_id=trip.client_id))
+            else:
+                check._result = {}  # taken by this run
             try:
                 db.session.commit()
             except IntegrityError:
@@ -533,11 +567,19 @@ def check_landed_flights(today=None):
             queries += 1
             records = _status_flights(leg["flightNumber"], day)
             record = _pick_flight(records, leg) if records else None
+            wait = None
+            if records is None:
+                wait = STATUS_RETRY_AFTER_ERROR
+            elif record and not _finished(record):
+                wait = STATUS_RETRY_UNFINISHED
             check = db.session.get(FlightStatusCheck, key)
             if check is not None:
                 check._result = {"found": bool(record), "status": (record or {}).get("status"),
-                                 "arrivalDelay": (record or {}).get("arrival_delay")}
+                                 "arrivalDelay": (record or {}).get("arrival_delay"),
+                                 **({"retryAfter": iso(utcnow() + wait)} if wait else {})}
                 db.session.commit()
+            if records is None:
+                return found  # asking about more flights now would fail the same way
             facts = facts_from_status(record, leg) if record else None
             if not facts:
                 continue
